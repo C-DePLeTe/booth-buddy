@@ -1,0 +1,7 @@
+worklog/
+node_modules/
+test-results/
+
+# Holds real sales totals. Once committed, they stay in the history for good.
+SPEC.md
+booth-app-sample.txt
