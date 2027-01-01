@@ -1,6 +1,6 @@
 // Keeps a copy of the page on the phone, so it opens without signal. Sales are not in here, see js/store.js.
 // VERSION must change whenever one of the files does, or phones keep the old page. npm test says what to put here.
-const VERSION = '53d58af5';
+const VERSION = '2ef07b3a';
 const FILES = [
   './', 'style.css', 'js/app.js', 'js/rules.js', 'js/store.js', 'js/sync.js',
   'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png',
