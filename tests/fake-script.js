@@ -81,6 +81,26 @@ export const fakeBooth = () => ({
   ],
 });
 
+/** The made-up booth plus the cards and books its promos need, so the page accepts it. */
+export const fullBooth = () => {
+  const tabs = fakeBooth();
+  const stock = tabs['FAKE STOCK'];
+  stock.splice(stock.findIndex(cells => cells[0] === 'ZC'), 0,
+    ['ZX', 'MINE', 'CARDS', '', 'DEFAULT'],
+    ...block('C1', 'CARDS', 'SOLO', 'CARDS'),
+    item('ZX-C1-01', 'CARD A1', 50, 9),
+    item('ZX-C1-02', 'CARD C1', 50, 9),
+    TOTALS,
+    [],
+    ['ZB', 'MINE', 'LIBRARY', '', 'DEFAULT'],
+    ...block('B1', 'BOOKS', 'PAPERBACK', 'BOOKS'),
+    item('ZB-B1-01', 'BOOK RED', 300, 3),
+    item('ZB-B1-02', 'BOOK BLUE', 300, 2),
+    TOTALS,
+    []);
+  return tabs;
+};
+
 function fakeSheet(name, cells) {
   const width = () => Math.max(...cells.map(row => row.length));
   const sheet = {

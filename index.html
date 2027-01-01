@@ -7,16 +7,16 @@
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
-<header><h1>BoothBuddy: send test</h1></header>
-<main>
-  <label for="url">Script URL</label>
-  <input id="url" autocomplete="off" autocapitalize="off" spellcheck="false">
-  <label for="key">Key</label>
-  <input id="key" autocomplete="off" autocapitalize="off" spellcheck="false">
-  <button id="send">SEND FAKE SALE</button>
-  <p id="msg" aria-live="polite"></p>
-  <p id="sale"></p>
+<header><div class="wrap">
+  <div class="row"><h1 class="grow" id="booth"></h1><button id="pull">PULL FROM SHEET</button></div>
+  <p id="pulled"></p>
+</div></header>
+<main class="wrap">
+  <div class="row chips" id="chips"></div>
+  <div id="list"></div>
 </main>
+<footer><div class="wrap"><p id="msg" aria-live="polite"></p></div></footer>
+<dialog id="dialog" aria-labelledby="dialog-title"></dialog>
 <script type="module" src="js/app.js"></script>
 </body>
 </html>
