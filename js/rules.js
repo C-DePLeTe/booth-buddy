@@ -263,7 +263,7 @@ function changeKind(sale) {
   if (!sale.sent && !sale.undone) return 'sale';
   // One that was tried may be in the sheet even though no answer came back.
   if (sale.undone && !sale.undoSent && (sale.sent || sale.tried)) return 'undo';
-  if (sale.sent && !sale.undone && prizeList(sale.prizes) !== prizeList(sale.sentPrizes)) return 'prizes';
+  if (!sale.undone && prizeList(sale.prizes) !== prizeList(sale.sentPrizes)) return 'prizes';
   return null;
 }
 

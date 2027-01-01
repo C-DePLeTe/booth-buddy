@@ -75,6 +75,13 @@ test('a booth without kuji or fan service', () => {
   assert.deepEqual(checkBooth(data), []);
 });
 
+test('a bundle takes its own block only, not one whose code starts the same', () => {
+  const data = booth();
+  data.items.push(item('Z1-P10-01', 'OTHER BLOCK', 10, 'RED', 0));
+  assert.deepEqual(makeCatalog(data).byCode['Z1-P1'].parts, ['Z1-P1-01', 'Z1-P1-02']);
+  assert.equal(countLeft(data).left['Z1-P1'], 10);
+});
+
 // ---- setup problems
 
 test('no problems with a booth that is right', () => {
@@ -350,4 +357,12 @@ test('the same prizes in another order or split are no change, and an undone sal
   assert.deepEqual(changesToSend([same], []), []);
   const undone = saved([], { sent: true, sentPrizes, prizes: [], undone: true, undoSent: true });
   assert.deepEqual(changesToSend([undone], []), []);
+});
+
+test('a bundle gets no promo, and ONE OF EACH needs different items', () => {
+  const data = booth();
+  data.promos = [{ code: 'P', name: 'P', startsWith: ['RED PRINT'], count: 2, price: 1, mix: 'ANY', writtenAs: 'PROMO' }];
+  assert.deepEqual(promosOf(data, line('Z1-P1', 2)), []);
+  data.promos = [{ code: 'P', name: 'P', startsWith: ['CARD'], count: 2, price: 60, mix: 'ONE OF EACH', writtenAs: 'PROMO' }];
+  assert.deepEqual(promosOf(data, line('ZX-C1', 2)), []);
 });
