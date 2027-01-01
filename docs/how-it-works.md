@@ -1,6 +1,6 @@
 # How it works
 
-The page can pull a booth from the sheet and list what is left of everything (Milestone 2). Selling comes next.
+The page can pull a booth from the sheet, sell from it, and send the sales back (Milestone 3).
 
 ## Files
 
@@ -8,7 +8,7 @@ The page can pull a booth from the sheet and list what is left of everything (Mi
 | --- | --- |
 | `index.html`, `style.css` | The page and its look |
 | `js/app.js` | Draws the screen and reacts to taps |
-| `js/rules.js` | The math: what is on sale and what is left. No screen code |
+| `js/rules.js` | The math: what is on sale, what is left, totals, and what is waiting to be sent. No screen code |
 | `js/store.js` | Saves on the phone |
 | `js/sync.js` | Sends requests to the sheet script |
 | `apps-script/Code.gs` | Runs inside the Google Sheet. Checks the key, then does the one action asked for (below) |
@@ -22,7 +22,7 @@ Every request carries the key and an `action`. A wrong key gets nothing back.
 | --- | --- |
 | `booths` | The names of all tabs ending in ` SETUP` |
 | `pull` | Everything about one booth (below). If a cell can't be read, only an error naming the tab and row. Writes nothing |
-| `send` | Adds one sale. The page doesn't use it yet |
+| `send` | Makes a list of changes and says for each one if it is done. Also gives the new `used` counts |
 
 ## What a pull brings back
 
@@ -44,3 +44,14 @@ The script doesn't work out what is left. It sends the counts, and `rules.js` do
 3. The page asks for everything about that booth, and `checkBooth` looks for mistakes, such as a bundle without items.
 4. Any problem is shown, and the phone keeps what it had.
 5. If all is well, the pull is saved on the phone. Reopening the page shows it, with or without signal.
+
+## One sale, from the tap to the sheet
+
+1. Each tap on + or − changes the open sale, which is saved on the phone right away.
+2. Save sale turns it into rows, one for each line in the sales tab, and gives it a unique ID.
+3. UPDATE SHEET sends what is waiting, 10 changes at a time. Before sending, the phone notes that it tried.
+4. The script checks the key and waits its turn, so two requests can't write at the same time.
+5. If the sale's ID is already in the sales tab, nothing is written and the answer is "done". If not, all its rows are written at once.
+6. The phone clears only what is done. With no answer everything stays, and pressing again can't add a sale twice.
+
+Left = starting stock − used in the sheet − used by sales that aren't sent yet. After a send, the sheet's new counts replace the old ones.

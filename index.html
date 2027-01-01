@@ -10,12 +10,24 @@
 <header><div class="wrap">
   <div class="row"><h1 class="grow" id="booth"></h1><button id="pull">PULL FROM SHEET</button></div>
   <p id="pulled"></p>
+  <p id="money"></p>
+  <button id="update"></button>
+  <p id="warning">Unsent sales are only on this phone. Clearing the browser's data deletes them.</p>
 </div></header>
 <main class="wrap">
   <div class="row chips" id="chips"></div>
   <div id="list"></div>
 </main>
-<footer><div class="wrap"><p id="msg" aria-live="polite"></p></div></footer>
+<footer><div class="wrap">
+  <div id="cart">
+    <div id="lines"></div>
+    <input id="note" placeholder="Buyer or note (optional)" aria-label="Buyer or note" autocomplete="off">
+    <div class="row"><span class="grow sub" id="count"></span><span id="total"></span></div>
+    <div class="row"><button class="grow" id="pay-CASH">Cash</button><button class="grow" id="pay-GCASH">GCash</button></div>
+    <button id="save">Save sale</button>
+  </div>
+  <p id="msg" aria-live="polite"></p>
+</div></footer>
 <dialog id="dialog" aria-labelledby="dialog-title"></dialog>
 <script type="module" src="js/app.js"></script>
 </body>

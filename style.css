@@ -15,12 +15,20 @@ input,select{padding:6px 10px;width:100%}
 :focus-visible{outline:3px solid #f5a300;outline-offset:1px}
 button[aria-pressed=true],button.main{background:var(--blue);border-color:var(--blue);color:#fff;font-weight:600}
 header button{background:#fff;color:#1746d1;border-color:#fff;font-weight:600}
+#update{width:100%;margin-top:10px}
 .chips{flex-wrap:wrap;margin:12px 0 6px}
 .item{padding:9px 0;border-top:1px solid var(--line)}
 .sub{font-size:14px;color:var(--dim)}
 .out{color:var(--red)}
+.step{width:46px;height:46px;padding:0;font-size:22px;flex:none}
+.qty{width:30px;text-align:center;font-weight:600;font-size:18px;flex:none}
 footer{position:sticky;bottom:0;background:var(--soft);border-top:1px solid var(--line);padding:10px 0;margin-top:14px}
-#msg{font-size:14px;margin:0;min-height:20px}
+#lines{max-height:32vh;overflow-y:auto}
+.line{padding:4px 0}
+#cart>.row{margin-top:8px}
+#total{font-size:26px;font-weight:700}
+#save{width:100%;margin-top:8px;background:var(--ink);color:var(--bg);border-color:var(--ink);font-weight:600;min-height:50px}
+#msg{font-size:14px;margin:8px 0 0;min-height:20px}
 dialog{border:0;border-radius:14px;background:var(--bg);color:var(--ink);width:min(92vw,440px);max-height:86vh;overflow:auto;padding:16px}
 dialog::backdrop{background:#0008}
 dialog h2{font-size:19px;margin:0 0 4px}
