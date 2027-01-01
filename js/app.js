@@ -22,10 +22,10 @@ let state;
 let catalog;
 let sending = false;
 
-function open() {
+function open(show = draw) {
   state = load();
   catalog = state && makeCatalog(state.data);
-  draw();
+  show();
 }
 
 /** Saves and draws. Returns false if the phone couldn't save. */
@@ -291,9 +291,16 @@ function saveSale() {
 
 // ---- undo
 
+let lastUndo = -Infinity;
+
 function undo(sale) {
+  if (performance.now() - lastUndo < 500) return; // a double tap must not undo a second sale. Not Date.now: a clock can be set back
   sale.undone = true;
-  if (!keep()) return;
+  if (!keep()) {
+    sale.undone = false; // not saved, so it still counts
+    return draw();
+  }
+  lastUndo = performance.now();
   const mayBeInSheet = sale.sent || sale.tried;
   say(`Undid ${titleOf(sale)}, ${peso(rowsTotal(sale.rows))} ${PAYMENTS[sale.payment]}.${mayBeInSheet ? ' Press UPDATE SHEET to mark it undone there.' : ''}`);
 }
@@ -330,6 +337,10 @@ function changeStart(code, name, change, show) {
   }
   keep(show);
 }
+
+// While a count is being typed the list must stay: replacing the box would take the half-typed number.
+const typingCount = () => document.activeElement.matches('input.count');
+const drawAround = () => (typingCount() ? drawHeader : draw)();
 
 /** The sheet's number was changed by someone else. Asks which one is right, one item at a time. */
 function askConflicts([conflict, ...others]) {
@@ -369,30 +380,32 @@ async function update() {
     .filter(change => !failed.has(idOf(change))).slice(0, PER_REQUEST));
   try {
     for (let some = nextChanges(); some.length; some = nextChanges()) {
+      const triedBefore = some.map(change => saved(change).tried);
       // Remembered before sending: from here on the sheet may have it, answer or not.
       for (const change of some) saved(change).tried = true;
-      if (!keep()) return;
+      if (!keep(drawAround)) return;
       const answer = await ask(loadLink(), { action: 'send', booth: state.tab, changes: some, ...nextSend() });
       answer.results.forEach((result, n) => {
         if (result.done) markDone(some[n]);
         else {
           failed.set(idOf(some[n]), result.error);
-          if (some[n].kind === 'stock' && !result.written) saved(some[n]).tried = false; // it surely isn't in the sheet
+          // Not written now and never tried before, so it surely isn't in the sheet.
+          if (some[n].kind === 'stock' && !result.written && !triedBefore[n]) saved(some[n]).tried = false;
           if (result.sheetHas !== undefined) conflicts.push({ code: some[n].code, sheetHas: result.sheetHas });
         }
       });
       state.data.used = answer.used;
-      if (!keep()) return;
+      if (!keep(drawAround)) return;
     }
     say(failed.size ? `${failed.size} not sent, still saved on this phone: ${[...failed.values()].join(' ')}` : 'Done. Everything is in the sheet.');
     // Once for each item, and only if its change is still waiting: a later change of the same item may have gone through.
-    // Not over an open dialog: the change keeps waiting, so the next UPDATE SHEET asks.
-    if (!$('dialog').open) askConflicts(conflicts.filter(({ code }, i) => state.edits.some(edit => edit.code === code) && conflicts.findIndex(other => other.code === code) === i));
+    // Not over an open dialog or a count being typed: the change keeps waiting, so the next UPDATE SHEET asks.
+    if (!$('dialog').open && !typingCount()) askConflicts(conflicts.filter(({ code }, i) => state.edits.some(edit => edit.code === code) && conflicts.findIndex(other => other.code === code) === i));
   } catch (err) {
     say(err.message);
   } finally {
     sending = false;
-    draw();
+    drawAround();
   }
 }
 
@@ -409,6 +422,7 @@ function markDone(change) {
     return;
   }
   const sale = savedSale(change.sale);
+  sale.tried = false; // the sheet confirmed what it has
   if (change.kind === 'undo') {
     sale.undoSent = true;
     return;
@@ -434,7 +448,7 @@ function drawHeader() {
   $('money').textContent = `Today: ${peso(today.cash)} cash, ${peso(today.gcash)} GCash, ${peso(today.all)} in all`;
   const due = dueText(boothSales(), state.edits);
   $('update').textContent = `UPDATE SHEET (${due || '0 sales'})`;
-  $('warning').hidden = !due;
+  $('warning').style.visibility = due ? '' : 'hidden'; // keeps its space, or the list would move under a tap
 }
 
 function draw() {
@@ -479,8 +493,8 @@ function drawStock(group) {
   const { kuji, fanService } = state.data;
   const note = text => el('p', { className: 'sub', textContent: text });
   // Leaving a box is often the start of a tap on something else. Drawing right away would move or replace what is being
-  // tapped, so that waits until the tap is over. And while the next box is in use the list stays, to keep the keyboard open.
-  const drawLater = () => setTimeout(() => (document.activeElement.matches('input.count') ? drawHeader : draw)(), 300);
+  // tapped, so that waits until the tap is over.
+  const drawLater = () => setTimeout(drawAround, 300);
   const row = ({ code, name, label }, fullName, verb) => el('div', { className: 'row item' },
     el('div', { className: 'grow' }, name,
       ...(label ? [el('div', { className: 'sub', textContent: label })] : []),
@@ -578,7 +592,10 @@ $('note').oninput = () => { state.cart.note = $('note').value; keep(); };
 for (const payment in PAYMENTS) $(`pay-${payment}`).onclick = () => { state.cart.payment = payment; keep(); };
 // The page may be open twice, as a tab and from the home screen. Both must work on the same sales.
 // (Not on an iPhone: there, the home screen page has its own storage.)
-window.onstorage = open;
+window.onstorage = () => {
+  closeDialog(); // it may show a sale or a line that is gone or changed
+  open(drawAround);
+};
 navigator.serviceWorker?.register('sw.js'); // lets the page open without signal
 navigator.storage?.persist?.(); // asks the browser not to clear this page's data by itself
 open();
