@@ -1,5 +1,5 @@
 // The screen: draws it, and reacts to taps. The math is in rules.js.
-import { cartRows, changesToSend, checkBooth, countLeft, dayTotals, dueText, findPromos, makeCatalog, rowsTotal } from './rules.js';
+import { cartRows, changesToSend, checkBooth, countLeft, dayTotals, dueText, editStock, findPromos, makeCatalog, rowsTotal } from './rules.js';
 import { load, loadLink, save, saveLink } from './store.js';
 import { ask } from './sync.js';
 
@@ -15,8 +15,9 @@ const say = text => { $('msg').textContent = text; };
 
 const emptyCart = () => ({ lines: [], off: {}, prizes: [], note: '', payment: 'CASH' });
 
-// What this phone knows: { tab, pulledAt, data, mode, group, cart, sales }, or null before the first pull.
-// sales holds every booth's sales, each with the tab it belongs to.
+// What this phone knows: { tab, pulledAt, data, mode, group, cart, sales, edits }, or null before the first pull.
+// sales holds every booth's sales, each with the tab it belongs to. edits are changes to the starting stock that
+// aren't sent yet, so always of the current booth.
 let state;
 let catalog;
 let sending = false;
@@ -41,12 +42,18 @@ function keep() {
 }
 
 const boothSales = () => state.sales.filter(sale => sale.tab === state.tab);
-const left = () => countLeft(state.data, { sales: boothSales(), cartRows: [...cartRows(state.data, state.cart), ...state.cart.prizes] });
+const left = () => countLeft(state.data, { sales: boothSales(), edits: state.edits, cartRows: [...cartRows(state.data, state.cart), ...state.cart.prizes] });
 
 /** Date and time in Manila, such as 2026-01-15 and 09:05. */
 function now() {
   const [date, time] = new Date().toLocaleString('sv-SE', { timeZone: 'Asia/Manila' }).split(' '); // sv-SE writes 2026-01-15 09:05:00
   return { date, time: time.slice(0, 5) };
+}
+
+/** Unique, and readable in the sheet, such as 20260115-0905-a7f3. */
+function newId({ date, time }) {
+  const random = Math.floor(Math.random() * 0x10000).toString(16).padStart(4, '0');
+  return `${date.replaceAll('-', '')}-${time.replace(':', '')}-${random}`;
 }
 
 // ---- dialogs
@@ -67,7 +74,7 @@ const errorLine = (text = '') => el('p', { className: 'err', role: 'alert', text
 /** Why a pull would lose something, or '' if it wouldn't. */
 function pullBlocked() {
   if (!state) return '';
-  const due = dueText(boothSales());
+  const due = dueText(boothSales(), state.edits);
   if (due) return `Press UPDATE SHEET first. Still waiting to be sent: ${due}.`;
   return state.cart.lines.length ? 'Save or clear the current sale first.' : '';
 }
@@ -136,7 +143,7 @@ function useBooth(tab, data) {
   const pulledAt = new Date().toLocaleString('en', { timeZone: 'Asia/Manila', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
   const next = makeCatalog(data);
   const group = next.groups.find(({ name }) => name === state?.group) ?? next.groups[0];
-  const pulled = { tab, pulledAt, data, mode: 'sell', group: group?.name, cart: emptyCart(), sales: state?.sales ?? [] };
+  const pulled = { tab, pulledAt, data, mode: 'sell', group: group?.name, cart: emptyCart(), sales: state?.sales ?? [], edits: [] };
   save(pulled);
   open();
   say(`Pulled ${data.booth.name}.${data.skipped.length ? ` Left out, because they have no code: ${data.skipped.join(', ')}.` : ''}`);
@@ -168,8 +175,8 @@ function remove(thing) {
   keep();
 }
 
-/** A whole number of pesos, or NaN. */
-const pesos = text => /^\d+$/.test(text.trim()) ? Number(text) : NaN;
+/** NaN if it isn't a whole number, 0 or more. */
+const wholeNumber = text => /^\d+$/.test(text.trim()) ? Number(text) : NaN;
 const moneyField = (id, label, value) => {
   const [name, input] = field(id, label, value);
   input.inputMode = 'numeric';
@@ -202,7 +209,7 @@ function priceDialog(line) {
     done();
   };
   openDialog(line.name, ...moneyField('price', 'Price each, in pesos', line.price ?? normal), error,
-    el('div', { className: 'row' }, button('Free', () => set(0)), button('Set price', () => set(pesos($('price').value)), 'main grow')),
+    el('div', { className: 'row' }, button('Free', () => set(0)), button('Set price', () => set(wholeNumber($('price').value)), 'main grow')),
     ...(line.qty > 1 ? [
       el('p', { className: 'sub', textContent: `This changes all ${line.qty}. To change only one, use the button below.` }),
       button('Make 1 of them free', freeOne),
@@ -213,7 +220,7 @@ function priceDialog(line) {
 function otherDialog() {
   const error = errorLine();
   const addOther = name => {
-    const price = pesos($('other-price').value);
+    const price = wholeNumber($('other-price').value);
     if (!name) { error.textContent = 'Type what it is.'; return; }
     if (Number.isNaN(price)) { error.textContent = 'Type the price as a whole number.'; return; }
     state.cart.lines.push({ code: '', name, qty: 1, price });
@@ -262,11 +269,9 @@ const promoText = ({ name, times }) => name + (times > 1 ? ` ×${times}` : '');
 function saveSale() {
   const { cart } = state;
   if (!cart.lines.length) return say('Add an item first.');
-  const { date, time } = now();
-  const random = Math.floor(Math.random() * 0x10000).toString(16).padStart(4, '0');
+  const when = now();
   const sale = {
-    id: `${date.replaceAll('-', '')}-${time.replace(':', '')}-${random}`,
-    tab: state.tab, date, time, payment: cart.payment, note: cart.note.trim(),
+    id: newId(when), tab: state.tab, ...when, payment: cart.payment, note: cart.note.trim(),
     rows: cartRows(state.data, cart), prizes: cart.prizes,
     promos: findPromos(state.data, cart).filter(promo => !promo.off).map(promoText),
     tried: false, sent: false, sentPrizes: [], undone: false, undoSent: false,
@@ -294,31 +299,77 @@ function undoLast() {
   else say('Nothing to undo.');
 }
 
+// ---- starting stock
+
+const stockedThings = () => [...state.data.items, ...(state.data.kuji?.prizes ?? [])];
+
+function changeStart(code, name, value, min) {
+  const old = left().start[code];
+  // Raising is always fine, even if it is still below what was sold.
+  if (Number.isNaN(value)) say('Type a whole number.');
+  else if (value < min && value < old) say(`${name} can't go below ${min}, because of what is already sold or won.`);
+  else {
+    const when = now();
+    state.edits = editStock(state.edits, { id: newId(when), code, item: name, old, new: value, ...when, tried: false });
+    say('');
+  }
+  keep(); // also puts the old number back in the box
+}
+
+/** The sheet's number was changed by someone else. Asks which one is right, one item at a time. */
+function askConflicts([conflict, ...others]) {
+  if (!conflict) return;
+  const { code, sheetHas } = conflict;
+  const mine = state.edits.filter(edit => edit.code === code);
+  const wanted = mine.at(-1).new;
+  const choose = value => {
+    state.edits = state.edits.filter(edit => edit.code !== code);
+    setSheetStock(code, sheetHas);
+    const when = now();
+    state.edits = editStock(state.edits, { ...mine.at(-1), ...when, id: newId(when), old: sheetHas, new: value, tried: false });
+    closeDialog();
+    keep();
+    askConflicts(others);
+  };
+  openDialog(mine[0].item,
+    el('p', { textContent: `You changed the starting stock from ${mine[0].old} to ${wanted}, but meanwhile the sheet was changed to ${sheetHas}. Which one is right?` }),
+    el('div', { className: 'row' }, button(`${sheetHas}, from the sheet`, () => choose(sheetHas), 'grow'), button(`${wanted}, from this phone`, () => choose(wanted), 'grow')));
+}
+
+const setSheetStock = (code, stock) => { stockedThings().find(thing => thing.code === code).stock = stock; };
+
 // ---- send to the sheet
 
 const PER_REQUEST = 10; // small enough for the sheet to answer in time
 
 async function update() {
-  const changes = structuredClone(changesToSend(boothSales()));
+  const changes = structuredClone(changesToSend(boothSales(), state.edits));
   if (!changes.length) return say('Everything is already sent.');
   sending = true;
   say('Sending…');
   const failed = [];
+  const conflicts = [];
   try {
     for (let i = 0; i < changes.length; i += PER_REQUEST) {
       const some = changes.slice(i, i + PER_REQUEST);
       // Remembered before sending: from here on the sheet may have it, answer or not.
-      for (const { sale } of some) savedSale(sale).tried = true;
+      for (const change of some) saved(change).tried = true;
       if (!keep()) return;
       const answer = await ask(loadLink(), { action: 'send', booth: state.tab, changes: some });
       answer.results.forEach((result, n) => {
         if (result.done) markDone(some[n]);
-        else failed.push(result.error);
+        else {
+          failed.push(result.error);
+          if (some[n].kind === 'stock') saved(some[n]).tried = false; // it surely isn't in the sheet
+          if (result.sheetHas !== undefined) conflicts.push({ code: some[n].code, sheetHas: result.sheetHas });
+        }
       });
       state.data.used = answer.used;
       if (!keep()) return;
     }
     say(failed.length ? `${failed.length} not sent, still saved on this phone: ${failed.join(' ')}` : 'Done. Everything is in the sheet.');
+    // Once for each item, and only if its change is still waiting: a later change of the same item may have gone through.
+    askConflicts(conflicts.filter(({ code }, i) => state.edits.some(edit => edit.code === code) && conflicts.findIndex(other => other.code === code) === i));
   } catch (err) {
     say(err.message);
   } finally {
@@ -328,9 +379,17 @@ async function update() {
 }
 
 const savedSale = ({ id }) => state.sales.find(sale => sale.id === id);
+const saved = change => change.kind === 'stock' ? state.edits.find(edit => edit.id === change.id) : savedSale(change.sale);
 
 /** The change is what was sent. The sale itself may have changed while waiting for the answer. */
 function markDone(change) {
+  if (change.kind === 'stock') {
+    setSheetStock(change.code, change.new);
+    // Earlier changes of the same item are overtaken by this one.
+    const at = state.edits.findIndex(edit => edit.id === change.id);
+    state.edits = state.edits.filter((edit, i) => edit.code !== change.code || i > at);
+    return;
+  }
   const sale = savedSale(change.sale);
   if (change.kind === 'undo') {
     sale.undoSent = true;
@@ -343,7 +402,7 @@ function markDone(change) {
 // ---- draw
 
 const PAYMENTS = { CASH: 'Cash', GCASH: 'GCash' };
-const MODES = ['sell', 'history'];
+const MODES = ['sell', 'stock', 'history'];
 const press = (button, pressed) => { button.ariaPressed = String(pressed); };
 
 function draw() {
@@ -355,11 +414,12 @@ function draw() {
 
   const today = dayTotals(boothSales(), now().date);
   $('money').textContent = `Today: ${peso(today.cash)} cash, ${peso(today.gcash)} GCash, ${peso(today.all)} in all`;
-  const due = dueText(boothSales());
+  const due = dueText(boothSales(), state.edits);
   $('update').textContent = `UPDATE SHEET (${due || '0 sales'})`;
   $('warning').hidden = !due;
   for (const mode of MODES) press($(`mode-${mode}`), mode === state.mode);
-  $('chips').hidden = $('cart').hidden = state.mode !== 'sell';
+  $('chips').hidden = state.mode === 'history';
+  $('cart').hidden = state.mode !== 'sell';
   if (state.mode === 'history') return drawHistory();
   drawCart();
 
@@ -367,10 +427,11 @@ function draw() {
     const chip = button(name, () => { state.group = name; keep(); });
     press(chip, name === state.group);
     return chip;
-  }), button('Other…', otherDialog));
+  }), ...(state.mode === 'sell' ? [button('Other…', otherDialog)] : []));
 
-  const { left: leftOf, films } = left();
   const group = catalog.groups.find(({ name }) => name === state.group);
+  if (state.mode === 'stock') return drawStock(group);
+  const { left: leftOf, films } = left();
   const isFanService = group?.things.some(thing => thing.kind === 'service');
   $('list').replaceChildren(
     ...(isFanService ? [el('p', { className: 'sub', textContent: `${films} films left` })] : []),
@@ -388,6 +449,37 @@ function drawThing(thing, left) {
   step('−', `Remove one ${thing.full}`, () => remove(thing)),
   el('span', { className: 'qty', textContent: inCart }),
   step('+', `Add one ${thing.full}`, () => add(thing)));
+}
+
+function drawStock(group) {
+  const { left: leftOf, films, start, used } = left();
+  const { kuji, fanService } = state.data;
+  const note = text => el('p', { className: 'sub', textContent: text });
+  const row = ({ code, name, label }, fullName, min, verb) => el('div', { className: 'row item' },
+    el('div', { className: 'grow' }, name,
+      ...(label ? [el('div', { className: 'sub', textContent: label })] : []),
+      el('div', { className: 'sub', textContent: `${used[code]} ${verb} · ${Math.max(0, leftOf[code])} left` })),
+    step('−', `One less ${fullName}`, () => changeStart(code, fullName, start[code] - 1, min)),
+    el('input', {
+      className: 'count', inputMode: 'numeric', value: start[code], ariaLabel: `Starting stock of ${fullName}`,
+      onfocus() { this.select(); },
+      onchange() { changeStart(code, fullName, wholeNumber(this.value), min); },
+    }),
+    step('+', `One more ${fullName}`, () => changeStart(code, fullName, start[code] + 1, min)));
+
+  const kind = group?.things[0].kind;
+  if (kind === 'service') {
+    const { total, wasted } = fanService.films;
+    $('list').replaceChildren(note(`${total} films in all, ${wasted} wasted, ${films} left. Change these in the sheet.`));
+  } else if (kind === 'pull') {
+    const pulls = start[kuji.pull.code];
+    $('list').replaceChildren(note(`${pulls} prizes in all, so ${pulls} pulls to sell.`),
+      // Every pull that was sold needs a prize.
+      ...kuji.prizes.map(prize => row(prize, prize.name, Math.max(used[prize.code], start[prize.code] - leftOf[kuji.pull.code]), 'won')));
+  } else {
+    $('list').replaceChildren(...(group?.things ?? []).filter(thing => thing.kind === 'item')
+      .map(thing => row(thing, thing.full, used[thing.code], 'sold')));
+  }
 }
 
 /** What was sold, in words. */

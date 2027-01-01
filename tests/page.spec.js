@@ -492,3 +492,95 @@ test('kuji prizes: no more than the pulls or the stock, now or later from Histor
   await expect(page.locator('dialog .item').first()).toContainText('1 left');
   await expect(page.locator('dialog .item').last()).toContainText('3 left');
 });
+
+const stockCell = code => script.tab('FAKE STOCK').find(cells => cells[3] === code)[7];
+const changedStock = (code, stock) => {
+  const tabs = fullBooth();
+  tabs['FAKE STOCK'].find(cells => cells[3] === code)[7] = stock;
+  return tabs;
+};
+const startBox = (page, name) => page.getByRole('textbox', { name: `Starting stock of ${name}`, exact: true });
+
+test('starting stock: changed, sent, and logged', async ({ page }) => {
+  await pull(page);
+  await sell(page, 'RED SMALL PRINT');
+  await press(page, 'Starting stock');
+  await expect(startBox(page, 'RED SMALL PRINT')).toHaveValue('10'); // a sale doesn't change it
+  await expect(row(page, 'SMALL PRINT')).toContainText('1 sold · 9 left');
+  await press(page, 'One more RED SMALL PRINT');
+  await press(page, 'One more RED SMALL PRINT');
+  await expect(row(page, 'SMALL PRINT')).toContainText('1 sold · 11 left');
+  await expect(updateButton(page)).toHaveText('UPDATE SHEET (1 sale, 1 stock)');
+  await page.reload();
+  await expect(startBox(page, 'RED SMALL PRINT')).toHaveValue('12');
+  await updateButton(page).click();
+  await expect(msg(page)).toContainText('Done');
+  await expect(updateButton(page)).toHaveText('UPDATE SHEET (0 sales)');
+  await expect(startBox(page, 'RED SMALL PRINT')).toHaveValue('12');
+  expect(stockCell('Z1-P1-02')).toBe(12);
+  expect(script.tab('STOCK LOG')[1].slice(1, 5)).toEqual(['Z1-P1-02', 'RED SMALL PRINT', 10, 12]);
+});
+
+test('starting stock: not below what is sold, and only whole numbers', async ({ page }) => {
+  await pull(page);
+  await sell(page, 'RED SMALL PRINT', 'RED SMALL PRINT');
+  await press(page, 'Starting stock');
+  await startBox(page, 'RED SMALL PRINT').fill('1');
+  await startBox(page, 'RED SMALL PRINT').press('Enter');
+  await expect(msg(page)).toContainText("can't go below 2");
+  await expect(startBox(page, 'RED SMALL PRINT')).toHaveValue('10');
+  await startBox(page, 'RED SMALL PRINT').fill('2.5');
+  await startBox(page, 'RED SMALL PRINT').press('Enter');
+  await expect(msg(page)).toHaveText('Type a whole number.');
+  await expect(updateButton(page)).toHaveText('UPDATE SHEET (1 sale)');
+
+  await press(page, 'RAFFLE');
+  await expect(page.locator('#list')).toContainText('5 prizes in all, so 5 pulls to sell.');
+  await press(page, 'One less B: SMALL PRIZE');
+  await expect(page.locator('#list')).toContainText('4 prizes in all, so 4 pulls to sell.');
+  await press(page, 'FAN SERVICE');
+  await expect(page.locator('#list')).toContainText('25 films in all, 2 wasted, 23 left');
+});
+
+test('an oversold item can be raised one by one', async ({ page }) => {
+  script = fakeScript({ tabs: fullBooth(), sales: [['1', 46037, 0.5, 'Z1-M1-02', 'RED STICKER', 11, 'FREE', 0, 0, 'CASH', '', '']] });
+  await pull(page);
+  await expect(row(page, 'STICKER')).toContainText('sold out');
+  await press(page, 'Starting stock');
+  await press(page, 'One more RED STICKER');
+  await expect(startBox(page, 'RED STICKER')).toHaveValue('9');
+});
+
+for (const [choice, start, due] of [['7, from the sheet', '7', '0 sales'], ['11, from this phone', '11', '1 stock']]) {
+  test(`the sheet's number was changed meanwhile: pick ${choice}`, async ({ page }) => {
+    await pull(page);
+    await press(page, 'Starting stock');
+    await press(page, 'One more RED SMALL PRINT');
+    script = fakeScript({ tabs: changedStock('Z1-P1-02', 7) });
+    await updateButton(page).click();
+    await expect(page.getByRole('dialog')).toContainText('from 10 to 11, but meanwhile the sheet was changed to 7');
+    expect(stockCell('Z1-P1-02')).toBe(7);
+    await press(page, choice);
+    await expect(startBox(page, 'RED SMALL PRINT')).toHaveValue(start);
+    await expect(updateButton(page)).toHaveText(`UPDATE SHEET (${due})`);
+    await updateButton(page).click();
+    await expect(msg(page)).toContainText(/Done|already sent/);
+    expect(stockCell('Z1-P1-02')).toBe(Number(start));
+  });
+}
+
+test('a stock change whose answer got lost, then changed again: both arrive', async ({ page }) => {
+  await pull(page);
+  await press(page, 'Starting stock');
+  await press(page, 'One more RED SMALL PRINT');
+  mode = 'reply lost';
+  await updateButton(page).click();
+  await expect(msg(page)).toContainText('safe to press again');
+  await press(page, 'One more RED SMALL PRINT');
+  mode = 'online';
+  await updateButton(page).click();
+  await expect(msg(page)).toContainText('Done');
+  await expect(updateButton(page)).toHaveText('UPDATE SHEET (0 sales)');
+  expect(stockCell('Z1-P1-02')).toBe(12);
+  expect(script.tab('STOCK LOG').slice(1).map(cells => [cells[3], cells[4]])).toEqual([[10, 11], [11, 12]]);
+});

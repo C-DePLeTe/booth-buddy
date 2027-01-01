@@ -359,13 +359,6 @@ test('the same prizes in another order or split are no change, and an undone sal
   assert.deepEqual(changesToSend([undone], []), []);
 });
 
-test('a bundle gets no promo, and ONE OF EACH needs different items', () => {
-  const data = booth();
-  data.promos = [{ code: 'P', name: 'P', startsWith: ['RED PRINT'], count: 2, price: 1, mix: 'ANY', writtenAs: 'PROMO' }];
-  assert.deepEqual(promosOf(data, line('Z1-P1', 2)), []);
-  data.promos = [{ code: 'P', name: 'P', startsWith: ['CARD'], count: 2, price: 60, mix: 'ONE OF EACH', writtenAs: 'PROMO' }];
-  assert.deepEqual(promosOf(data, line('ZX-C1', 2)), []);
-
 // ---- starting stock
 
 const change = (id, code, old, now, extra) =>
@@ -400,4 +393,12 @@ test('stock changes are sent after the sales', () => {
   assert.deepEqual(changes[1], { kind: 'stock', ...sent });
   assert.equal(dueText([sale], edits), '1 sale, 2 stock');
   assert.equal(dueText([saved([], { sent: true, prizes: [prize('ZK-B1')] })], [edits[0]]), '1 stock, 1 prize edit');
+});
+
+test('a bundle gets no promo, and ONE OF EACH needs different items', () => {
+  const data = booth();
+  data.promos = [{ code: 'P', name: 'P', startsWith: ['RED PRINT'], count: 2, price: 1, mix: 'ANY', writtenAs: 'PROMO' }];
+  assert.deepEqual(promosOf(data, line('Z1-P1', 2)), []);
+  data.promos = [{ code: 'P', name: 'P', startsWith: ['CARD'], count: 2, price: 60, mix: 'ONE OF EACH', writtenAs: 'PROMO' }];
+  assert.deepEqual(promosOf(data, line('ZX-C1', 2)), []);
 });

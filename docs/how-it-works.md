@@ -1,6 +1,6 @@
 # How it works
 
-The page can pull a booth from the sheet, sell from it with promos, kuji prizes and changed prices, undo sales, and send everything back (Milestone 5).
+The page can pull a booth from the sheet, sell from it with promos, kuji prizes and changed prices, undo sales, change the starting stock, and send everything back (Milestone 6).
 
 ## Files
 
@@ -57,6 +57,8 @@ The script doesn't work out what is left. It sends the counts, and `rules.js` do
 Promos are found in the open sale by item name, and only for items at their normal price. They end up as rows too: a PROMO row with a negative price, a FREE row, or a SET row in place of the items, as the setup tab says.
 
 Kuji prizes can be picked before or after saving, one for each pull. If a sent sale's prizes change, the script marks the old PRIZE rows UNDONE and adds the new ones.
+
+Starting stock only changes when you change it, never because of a sale. The phone sends the old and the new number. The script changes the cell only if it still holds the old one, and then adds a row to the STOCK LOG tab, which it creates the first time. If someone changed the cell meanwhile, nothing is overwritten and the page asks which number is right.
 
 Undo marks the sale on the phone. If the sheet may already have it, the next UPDATE SHEET marks its rows UNDONE there; rows are never deleted. That includes a sale whose answer got lost. A sale that was never sent is simply not sent.
 

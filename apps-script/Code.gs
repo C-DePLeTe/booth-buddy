@@ -248,7 +248,7 @@ function readUsed(tab, rows) {
     if (code === '') return; // something not on the list, or a tip
     if (row.check(['', 'UNDONE'].includes(row.get('STATUS')), 'STATUS', 'must be blank or UNDONE.') === 'UNDONE') return;
     const type = row.oneOf('TYPE', ['SALE', 'SET', 'FREE', 'PRIZE', 'PROMO', 'OTHER']);
-    used[code] ??= {};
+    used[code] = used[code] ?? {};
     used[code][type] = (used[code][type] ?? 0) + row.number('QTY');
   });
   return used;
@@ -405,7 +405,7 @@ function setStock(setupTab, booth, promoCodes, change) {
     SpreadsheetApp.flush(); // the log must not say done before the cell is written
   }
 
-  log ??= spreadsheet.insertSheet(LOG_TAB, spreadsheet.getSheets().length);
+  log = log ?? spreadsheet.insertSheet(LOG_TAB, spreadsheet.getSheets().length);
   if (log.getLastRow() === 0) log.getRange(1, 1, 1, LOG_HEADERS.length).setValues([LOG_HEADERS]);
   const entry = {
     'TIME': [dateNumber(change.date) + timeNumber(change.time), 'mmm d, h:mm am/pm'],
