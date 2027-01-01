@@ -1,6 +1,6 @@
 # How it works
 
-The page can pull a booth from the sheet, sell from it with promos, kuji prizes and changed prices, undo sales, change the starting stock, and send everything back (Milestone 6).
+The page can pull a booth from the sheet, sell from it with promos, kuji prizes and changed prices, undo sales, change the starting stock, and send everything back. Once it has been opened, it also opens without signal (Milestone 7).
 
 ## Files
 
@@ -11,6 +11,8 @@ The page can pull a booth from the sheet, sell from it with promos, kuji prizes 
 | `js/rules.js` | The math: what is on sale, what is left, promos, totals, and what is waiting to be sent. No screen code |
 | `js/store.js` | Saves on the phone |
 | `js/sync.js` | Sends requests to the sheet script |
+| `sw.js` | Keeps a copy of the page on the phone, so it opens without signal. Its VERSION has to change when a file does; `npm test` says what to put |
+| `manifest.webmanifest`, `icons/` | The name and icon when it is added to the home screen |
 | `apps-script/Code.gs` | Runs inside the Google Sheet. Checks the key, then does the one action asked for (below) |
 | `tests/` | Runs the page and the real `Code.gs` against a pretend sheet. `npm test` |
 

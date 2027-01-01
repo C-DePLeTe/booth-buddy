@@ -548,5 +548,6 @@ $('note').oninput = () => { state.cart.note = $('note').value; keep(); };
 for (const payment in PAYMENTS) $(`pay-${payment}`).onclick = () => { state.cart.payment = payment; keep(); };
 // The page may be open twice, as a tab and from the home screen. Both must work on the same sales.
 window.onstorage = open;
+navigator.serviceWorker?.register('sw.js'); // lets the page open without signal
 navigator.storage?.persist?.(); // asks the browser not to clear this page's data by itself
 open();
