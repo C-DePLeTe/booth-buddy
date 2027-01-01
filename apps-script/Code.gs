@@ -45,9 +45,9 @@ function send(setupTab, changes) {
     readSales(); // a row it can't read stops here, before anything is written
     let sales = openSales(booth.salesTab);
     const make = {
-      sale: ({ sale }) => {
-        if (!sales.has(sale.id)) sales.add(sale, sale.rows.concat(sale.prizes));
-      },
+      // A sale that is already there may be a retry that carries newer prizes.
+      sale: ({ sale }) => sales.has(sale.id) ? sales.setPrizes(sale) : sales.add(sale, sale.rows.concat(sale.prizes)),
+      prizes: ({ sale }) => sales.setPrizes(sale),
       undo: ({ sale }) => sales.undo(sale.id),
     };
     const results = changes.map(change => {
@@ -303,6 +303,7 @@ function openSales(tab) {
   const rowsWith = id => rows
     .map((cells, i) => i + 1)
     .filter(n => n > HEADER_ROW && String(rows[n - 1][col['SALE ID']]) === id);
+  const liveRowsWith = id => rowsWith(id).filter(n => rows[n - 1][col['STATUS']] !== 'UNDONE');
   const markUndone = numbers => numbers.forEach(n => {
     sheet.getRange(n, col['STATUS'] + 1).setValue('UNDONE');
     rows[n - 1][col['STATUS']] = 'UNDONE';
@@ -349,7 +350,19 @@ function openSales(tab) {
     has: id => rowsWith(id).length > 0,
     add,
     /** Already undone, or never there: either way the sale doesn't count, so there is nothing left to do. */
-    undo: id => markUndone(rowsWith(id).filter(n => rows[n - 1][col['STATUS']] !== 'UNDONE')),
+    undo: id => markUndone(liveRowsWith(id)),
+    /** Makes the sheet's prizes match the phone's: marks the old ones UNDONE and adds the new ones. */
+    setPrizes(sale) {
+      if (!rowsWith(sale.id).length) throw new Error('This sale is not in the sheet.');
+      const live = liveRowsWith(sale.id);
+      if (!live.length) return; // undone, so it has no prizes either
+      const old = live.filter(n => rows[n - 1][col['TYPE']] === 'PRIZE');
+      const list = prizes => prizes.map(([code, qty]) => `${code} x${qty}`).sort().join();
+      const now = list(old.map(n => [rows[n - 1][col['CODE']], rows[n - 1][col['QTY']]]));
+      if (now === list(sale.prizes.map(prize => [prize.code, prize.qty]))) return;
+      markUndone(old);
+      if (sale.prizes.length) add(sale, sale.prizes);
+    },
   };
 }
 

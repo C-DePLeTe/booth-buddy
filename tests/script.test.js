@@ -355,3 +355,60 @@ test('an undo that fails is not remembered as done, and a retry marks it', () =>
   assert.deepEqual(script.sales().map(row => row[11]), ['UNDONE', 'UNDONE']);
 });
 
+const prize = (code, qty = 1) => ({ code, item: 'A PRIZE', qty, type: 'PRIZE', price: 0 });
+const prizes = (list, id = sale.id) => ({ kind: 'prizes', sale: { ...sale, id, prizes: list } });
+const states = script => script.sales().map(row => `${row[3]} ${row[5]} ${row[6]} ${row[11]}`.trim());
+
+test('new prizes replace the old ones: old rows stay as UNDONE, the sale rows stay', () => {
+  const script = fakeScript();
+  send(script, [sold({ prizes: [prize('ZK-A1')] })]);
+  const answer = send(script, [prizes([prize('ZK-B1', 2)])]);
+  assert.deepEqual(answer.used, { 'X-1': { SALE: 2 }, 'ZK-B1': { PRIZE: 2 } });
+  assert.deepEqual(states(script), ['X-1 2 SALE', '1 OTHER', 'ZK-A1 1 PRIZE UNDONE', 'ZK-B1 2 PRIZE']);
+});
+
+test('the same prizes again change nothing, whatever their order', () => {
+  const script = fakeScript();
+  send(script, [sold(), prizes([prize('ZK-A1'), prize('ZK-B1', 2)])]);
+  const after = script.sales();
+  script.failWrite('TEST SALES'); // so any write at all would fail the change
+  const again = [prizes([prize('ZK-B1', 2), prize('ZK-A1')]), sold({ prizes: [prize('ZK-A1'), prize('ZK-B1', 2)] })];
+  assert.deepEqual(send(script, again).results, [DONE, DONE]);
+  assert.deepEqual(script.sales(), after);
+});
+
+test('a sale sent again with newer prizes gets them, without a second sale', () => {
+  const script = fakeScript();
+  send(script, [sold()]);
+  assert.deepEqual(send(script, [sold({ prizes: [prize('ZK-A1')] })]).results, [DONE]);
+  assert.deepEqual(states(script), ['X-1 2 SALE', '1 OTHER', 'ZK-A1 1 PRIZE']);
+});
+
+test('taking all prizes away marks them UNDONE', () => {
+  const script = fakeScript();
+  send(script, [sold({ prizes: [prize('ZK-A1')] }), prizes([])]);
+  assert.deepEqual(states(script), ['X-1 2 SALE', '1 OTHER', 'ZK-A1 1 PRIZE UNDONE']);
+});
+
+test('prizes for a sale that is not there fail; for an undone sale they are done, and nothing is written', () => {
+  const script = fakeScript();
+  const missing = send(script, [prizes([prize('ZK-A1')], 'never'), sold()]);
+  assert.deepEqual(missing.results, [{ done: false, error: 'This sale is not in the sheet.' }, DONE]);
+  send(script, [undo()]);
+  const after = script.sales();
+  assert.deepEqual(send(script, [prizes([prize('ZK-A1')]), sold({ prizes: [prize('ZK-A1')] })]).results, [DONE, DONE]);
+  assert.deepEqual(script.sales(), after);
+});
+
+test('a stop between marking the old prizes and adding the new ones heals on retry', () => {
+  const script = fakeScript({ maxRows: 6 });
+  send(script, [sold({ prizes: [prize('ZK-A1')] })]);
+  const rows = script.sales();
+  // The grid is full, so the add needs new rows: the write that fails is the one after the marking.
+  script.failWrite('TEST SALES', { skip: 1 });
+  assert.equal(send(script, [prizes([prize('ZK-B1')])]).results[0].done, false);
+  assert.equal(script.sales().length, rows.length);
+  assert.deepEqual(send(script, [prizes([prize('ZK-B1')])]).results, [DONE]);
+  assert.deepEqual(states(script), ['X-1 2 SALE', '1 OTHER', 'ZK-A1 1 PRIZE UNDONE', 'ZK-B1 1 PRIZE']);
+});
+

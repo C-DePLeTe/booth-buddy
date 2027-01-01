@@ -130,7 +130,7 @@ function fakeSheet(name, cells, maxRows, book) {
           if (values.length !== rows || values.some(v => v.length !== cols)) throw new Error('The data does not fit the range.');
           if (!book.locked) throw new Error('Written without the lock.');
           const failure = book.failures.get(name);
-          if (failure) {
+          if (failure && failure.skip-- <= 0) {
             book.failures.delete(name);
             if (!failure.late) throw new Error(`Could not write to ${name}.`);
             book.pending = new Error(`Could not write to ${name}.`);
@@ -181,7 +181,7 @@ export function fakeScript({ key = 'right-key', headers = HEADERS, tabs = fakeBo
     sales: () => copy(cells.slice(3)),
     tab: name => copy(all[name] ?? null),
     locked: () => book.locked,
-    // The next write to this tab fails, right away or (late) only at the next flush.
-    failWrite: (name, { late = false } = {}) => book.failures.set(name, { late }),
+    // A write to this tab fails (the next one, or after `skip` good ones), right away or (late) only at the next flush.
+    failWrite: (name, { late = false, skip = 0 } = {}) => book.failures.set(name, { late, skip }),
   };
 }
