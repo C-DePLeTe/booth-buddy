@@ -156,3 +156,40 @@ export function countLeft(data, { sales = [], edits = [], cartRows = [] } = {}) 
   }
   return { left, films, start, used };
 }
+
+/** The rows a cart is saved as, without prizes. A line's price is null for the normal price. */
+export function cartRows(data, cart) {
+  const { byCode } = makeCatalog(data);
+  return cart.lines.map(({ code, name, qty, price }) => {
+    if (!code) return { code: '', item: name, qty, type: 'OTHER', price }; // not on the list, or a tip
+    const thing = byCode[code];
+    const charged = price ?? thing.price;
+    const type = thing.kind === 'bundle' ? 'SET' : charged > 0 ? 'SALE' : 'FREE';
+    return { code, item: thing.full, qty, type, price: charged };
+  });
+}
+
+export const rowsTotal = rows => rows.reduce((total, row) => total + row.qty * row.price, 0);
+
+/** One day's money, leaving out undone sales. */
+export function dayTotals(sales, date) {
+  const paid = payment => sales
+    .filter(sale => !sale.undone && sale.date === date && sale.payment === payment)
+    .reduce((total, sale) => total + rowsTotal(sale.rows), 0);
+  const cash = paid('CASH');
+  const gcash = paid('GCASH');
+  return { cash, gcash, all: cash + gcash };
+}
+
+/** What UPDATE SHEET has to send, oldest first. */
+export function changesToSend(sales) {
+  return sales.filter(sale => !sale.sent && !sale.undone).map(sale => ({ kind: 'sale', sale }));
+}
+
+const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+
+/** What is waiting, for the UPDATE SHEET button. '' if nothing is. */
+export function dueText(sales) {
+  const added = changesToSend(sales).length;
+  return added ? plural(added, 'sale') : '';
+}

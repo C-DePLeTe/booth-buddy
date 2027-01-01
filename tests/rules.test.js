@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fakeScript } from './fake-script.js';
-import { makeCatalog, checkBooth, countLeft } from '../js/rules.js';
+import {
+  makeCatalog, checkBooth, countLeft, cartRows, rowsTotal, dayTotals, changesToSend, dueText,
+} from '../js/rules.js';
 
 function pulled(options) {
   const script = fakeScript(options);
@@ -163,4 +165,47 @@ test('a stock edit replaces the sheet number, the last one counting', () => {
   assert.equal(left['Z2-P1-01'], 5);
   assert.equal(left['Z2-P1'], 5);
   assert.equal(left['ZK-PULL'], 7);
+});
+
+// ---- selling
+
+const line = (code, qty = 1, price = null, name = '') => ({ code, name, qty, price });
+const cart = (...lines) => ({ lines, off: {}, prizes: [], note: '', payment: 'CASH' });
+
+test('cart rows: the type follows the price, a bundle is always SET, no code is OTHER', () => {
+  const rows = cartRows(booth(), cart(
+    line('Z1-P1-01', 2), line('Z1-P1-02', 1, 100), line('Z1-P1-02', 1, 0), line('Z1-M1-02'),
+    line('Z1-P1'), line('Z2-P1', 1, 0), line('', 1, 50, 'Tip'), line('', 1, 0, 'Old print'),
+  ));
+  assert.deepEqual(rows, [
+    { code: 'Z1-P1-01', item: 'RED BIG PRINT', qty: 2, type: 'SALE', price: 250 },
+    { code: 'Z1-P1-02', item: 'RED SMALL PRINT', qty: 1, type: 'SALE', price: 100 },
+    { code: 'Z1-P1-02', item: 'RED SMALL PRINT', qty: 1, type: 'FREE', price: 0 },
+    { code: 'Z1-M1-02', item: 'RED STICKER', qty: 1, type: 'FREE', price: 0 }, // its normal price is 0
+    { code: 'Z1-P1', item: 'RED PRINT BUNDLE', qty: 1, type: 'SET', price: 300 },
+    { code: 'Z2-P1', item: 'BLUE PRINT BUNDLE', qty: 1, type: 'SET', price: 0 },
+    { code: '', item: 'Tip', qty: 1, type: 'OTHER', price: 50 },
+    { code: '', item: 'Old print', qty: 1, type: 'OTHER', price: 0 },
+  ]);
+  assert.equal(rowsTotal(rows), 500 + 100 + 300 + 50);
+});
+
+test('day totals: by payment, one date, without undone sales', () => {
+  const sales = [
+    saved([row('A', 2, 'SALE', 100)]),
+    saved([row('A', 1, 'SALE', 70)], { payment: 'GCASH', sent: true }),
+    saved([row('A', 1, 'SALE', 1000)], { undone: true }),
+    saved([row('A', 1, 'SALE', 5000)], { date: '2026-01-16' }),
+  ];
+  assert.deepEqual(dayTotals(sales, '2026-01-15'), { cash: 200, gcash: 70, all: 270 });
+});
+
+test('new sales wait to be sent, oldest first', () => {
+  const first = saved([], { id: 'first', tried: true });
+  const second = saved([], { id: 'second' });
+  const sales = [first, saved([], { sent: true }), second, saved([], { undone: true })];
+  assert.deepEqual(changesToSend(sales, []), [{ kind: 'sale', sale: first }, { kind: 'sale', sale: second }]);
+  assert.equal(dueText(sales, []), '2 sales');
+  assert.equal(dueText([first], []), '1 sale');
+  assert.equal(dueText([saved([], { sent: true })], []), '');
 });
