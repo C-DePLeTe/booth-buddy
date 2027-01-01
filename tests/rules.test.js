@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fakeScript } from './fake-script.js';
 import {
-  makeCatalog, checkBooth, countLeft, cartRows, rowsTotal, dayTotals, changesToSend, dueText,
+  makeCatalog, checkBooth, countLeft, cartRows, findPromos, rowsTotal, dayTotals, changesToSend, dueText, editStock,
 } from '../js/rules.js';
 
 function pulled(options) {
@@ -73,6 +73,13 @@ test('a booth without kuji or fan service', () => {
   assert.deepEqual(makeCatalog(data).groups.map(group => group.name), ['RED', 'BLUE', 'CARDS', 'LIBRARY']);
   assert.equal(countLeft(data).films, null);
   assert.deepEqual(checkBooth(data), []);
+});
+
+test('a bundle takes its own block only, not one whose code starts the same', () => {
+  const data = booth();
+  data.items.push(item('Z1-P10-01', 'OTHER BLOCK', 10, 'RED', 0));
+  assert.deepEqual(makeCatalog(data).byCode['Z1-P1'].parts, ['Z1-P1-01', 'Z1-P1-02']);
+  assert.equal(countLeft(data).left['Z1-P1'], 10);
 });
 
 // ---- setup problems
@@ -240,4 +247,158 @@ test('an undo is sent if the sale is, or may be, in the sheet', () => {
   assert.equal(dueText([sent], []), '−1 sale');
   assert.equal(dueText([sent, tried], []), '−2 sales');
   assert.equal(dueText([never, done], []), '');
+});
+
+// ---- promos
+
+const types = rows => rows.map(({ code, qty, type, price }) => [code, qty, type, price]);
+const promosOf = (data, ...lines) => findPromos(data, cart(...lines));
+
+test('written as PROMO: the items stay sold and a row takes the money off', () => {
+  const lines = cart(line('ZX-C1', 2), line('ZX-C3', 2));
+  assert.deepEqual(findPromos(booth(), lines),
+    [{ code: 'ZC-PROMO', name: '3 CARDS FOR 100', times: 1, off: false, discount: 40 }]); // dearest three: 140
+  assert.deepEqual(cartRows(booth(), lines), [
+    { code: 'ZX-C1', item: 'CARD A1', qty: 2, type: 'SALE', price: 40 },
+    { code: 'ZX-C3', item: 'CARD C1', qty: 2, type: 'SALE', price: 50 },
+    { code: 'ZC-PROMO', item: '3 CARDS FOR 100', qty: 1, type: 'PROMO', price: -40 },
+  ]);
+});
+
+test('ANY takes the dearest first, and groups that save differently get a row each', () => {
+  const lines = cart(line('ZX-C1', 4), line('ZX-C3', 2));
+  assert.equal(findPromos(booth(), lines)[0].discount, 40 + 20);
+  assert.deepEqual(types(cartRows(booth(), lines)).slice(2), [['ZC-PROMO', 1, 'PROMO', -40], ['ZC-PROMO', 1, 'PROMO', -20]]);
+  assert.deepEqual(types(cartRows(booth(), cart(line('ZX-C1', 6)))).slice(1), [['ZC-PROMO', 2, 'PROMO', -20]]);
+});
+
+test('no promo for a changed or free line, or when it would not save anything', () => {
+  assert.deepEqual(promosOf(booth(), line('ZX-C1', 2), line('ZX-C1', 1, 30), line('ZX-C1', 1, 0)), []);
+  assert.equal(promosOf(booth(), line('ZX-C1', 2), line('ZX-C1', 1, 40))[0].times, 1); // typed, but the normal price
+  const data = booth();
+  data.promos.find(promo => promo.code === 'ZC-PROMO').price = 120;
+  assert.deepEqual(promosOf(data, line('ZX-C1', 3)), []);
+});
+
+test('a skipped promo is listed but changes nothing', () => {
+  const lines = { ...cart(line('ZX-C1', 3)), off: { 'ZC-PROMO': true } };
+  assert.equal(findPromos(booth(), lines)[0].off, true);
+  assert.deepEqual(types(cartRows(booth(), lines)), [['ZX-C1', 3, 'SALE', 40]]);
+});
+
+test('one unit counts for one promo, and a skipped one takes none', () => {
+  const data = booth();
+  data.promos = [data.promos[0], { ...data.promos[0], code: 'SECOND', name: 'SECOND', count: 2, price: 70 }];
+  const codes = off => findPromos(data, { ...cart(line('ZX-C1', 3)), off }).map(promo => promo.code);
+  assert.deepEqual(codes({}), ['ZC-PROMO']);
+  assert.deepEqual(codes({ 'ZC-PROMO': true }), ['ZC-PROMO', 'SECOND']);
+});
+
+test('written as SET: one of each leaves the items for one SET row', () => {
+  assert.deepEqual(promosOf(booth(), line('ZX-B1', 2)), []); // two of the same is not both
+  const rows = cartRows(booth(), cart(line('ZX-B1', 2), line('ZX-B2')));
+  assert.deepEqual(rows, [
+    { code: 'ZX-B1', item: 'LIBRARY BOOK RED', qty: 1, type: 'SALE', price: 250 },
+    { code: 'ZB-A1', item: 'BOTH BOOKS', qty: 1, type: 'SET', price: 450 },
+  ]);
+  const { left } = countLeft(booth(), { cartRows: rows });
+  assert.equal(left['ZX-B1'], 8);
+  assert.equal(left['ZX-B2'], 9);
+});
+
+test('a SET stays one of each even if its MIX says ANY', () => {
+  const data = booth();
+  data.promos.find(promo => promo.code === 'ZB-A1').mix = 'ANY';
+  assert.deepEqual(promosOf(data, line('ZX-B1', 2)), []);
+});
+
+test('ONE OF EACH makes as many groups as it can', () => {
+  const data = booth();
+  data.promos = [{ code: 'P', name: 'P', startsWith: ['CARD'], count: 2, price: 60, mix: 'ONE OF EACH', writtenAs: 'PROMO' }];
+  // One each of the two dear cards first would leave the two others unpaired.
+  assert.equal(promosOf(data, line('ZX-C3'), line('ZX-C2'), line('ZX-C1', 2))[0].times, 2);
+});
+
+test('written as FREE: one of the group becomes the free service, which still uses film', () => {
+  const rows = cartRows(booth(), cart(line('ZF-01', 7)));
+  assert.deepEqual(rows, [
+    { code: 'ZF-01', item: 'PHOTO ONLY', qty: 5, type: 'SALE', price: 200 },
+    { code: 'ZF-03', item: 'FREE PHOTO', qty: 2, type: 'FREE', price: 0 },
+  ]);
+  assert.equal(rowsTotal(rows), 1000);
+  assert.equal(countLeft(booth(), { cartRows: rows }).films, 23 - 7);
+});
+
+test('a promo on pulls counts them all as pulls sold', () => {
+  const rows = cartRows(booth(), cart(line('ZK-PULL', 3)));
+  assert.deepEqual(types(rows), [['ZK-PULL', 3, 'SALE', 100], ['ZK-FREE', 1, 'PROMO', -100]]);
+  assert.equal(countLeft(booth(), { cartRows: rows }).left['ZK-PULL'], 2);
+});
+
+// ---- prizes changed after the send
+
+test('only the difference in prizes is counted and sent', () => {
+  const data = booth();
+  data.used = { 'ZK-PULL': { SALE: 2 }, 'ZK-B1': { PRIZE: 2 } };
+  const sale = saved([row('ZK-PULL', 2)],
+    { sent: true, sentPrizes: [prize('ZK-B1', 2)], prizes: [prize('ZK-B1'), prize('ZK-A1')] });
+  const { left } = countLeft(data, { sales: [sale] });
+  assert.equal(left['ZK-A1'], 0);
+  assert.equal(left['ZK-B1'], 3);
+  assert.equal(left['ZK-PULL'], 3);
+  assert.deepEqual(changesToSend([sale], []), [{ kind: 'prizes', sale }]);
+  assert.equal(dueText([sale], []), '1 prize edit');
+  assert.equal(dueText([sale, sale, saved([])], []), '1 sale, 2 prize edits');
+});
+
+test('the same prizes in another order or split are no change, and an undone sale sends none', () => {
+  const sentPrizes = [prize('ZK-B1', 2), prize('ZK-A1')];
+  const same = saved([], { sent: true, sentPrizes, prizes: [prize('ZK-A1'), prize('ZK-B1'), prize('ZK-B1')] });
+  assert.deepEqual(changesToSend([same], []), []);
+  const undone = saved([], { sent: true, sentPrizes, prizes: [], undone: true, undoSent: true });
+  assert.deepEqual(changesToSend([undone], []), []);
+});
+
+// ---- starting stock
+
+const change = (id, code, old, now, extra) =>
+  ({ id, code, item: code, old, new: now, date: '2026-01-15', time: '09:05', tried: false, ...extra });
+
+test('changes to one number join into one, from the first old to the last new', () => {
+  const first = editStock([], change('1', 'A', 5, 6));
+  const other = editStock(first, change('2', 'B', 1, 2));
+  const joined = editStock(other, change('3', 'A', 6, 9, { time: '09:10' }));
+  assert.deepEqual(joined, [change('2', 'B', 1, 2), change('3', 'A', 5, 9, { time: '09:10' })]);
+  assert.deepEqual(first, [change('1', 'A', 5, 6)]); // the old list is left alone
+});
+
+test('a number put back is no change', () => {
+  assert.deepEqual(editStock([change('1', 'A', 5, 6)], change('2', 'A', 6, 5)), []);
+  assert.deepEqual(editStock([], change('1', 'A', 5, 5)), []);
+});
+
+test('a change that was tried is not touched, and the next one comes after it', () => {
+  const tried = change('1', 'A', 5, 6, { tried: true });
+  const back = change('2', 'A', 6, 5);
+  assert.deepEqual(editStock([tried], back), [tried, back]);
+  assert.deepEqual(editStock([tried, back], change('3', 'A', 5, 8)), [tried, change('3', 'A', 6, 8)]);
+});
+
+test('stock changes are sent after the sales', () => {
+  const sale = saved([]);
+  const edits = [change('1', 'A', 5, 6, { tried: true }), change('2', 'A', 6, 7)];
+  const { tried, ...sent } = edits[0];
+  const changes = changesToSend([sale], edits);
+  assert.deepEqual(changes.map(change => change.kind), ['sale', 'stock', 'stock']);
+  assert.deepEqual(changes[1], { kind: 'stock', ...sent });
+  assert.equal(dueText([sale], edits), '1 sale, 2 stock');
+  assert.equal(dueText([saved([], { sent: true, prizes: [prize('ZK-B1')] })], [edits[0]]), '1 stock, 1 prize edit');
+});
+
+test('a bundle gets no promo, and ONE OF EACH needs different items', () => {
+  const data = booth();
+  data.promos = [{ code: 'P', name: 'P', startsWith: ['RED PRINT'], count: 2, price: 1, mix: 'ANY', writtenAs: 'PROMO' }];
+  assert.deepEqual(promosOf(data, line('Z1-P1', 2)), []);
+  data.promos = [{ code: 'P', name: 'P', startsWith: ['CARD'], count: 2, price: 60, mix: 'ONE OF EACH', writtenAs: 'PROMO' }];
+  assert.deepEqual(promosOf(data, line('ZX-C1', 2)), []);
 });
