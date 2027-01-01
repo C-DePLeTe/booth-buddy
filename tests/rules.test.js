@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fakeScript } from './fake-script.js';
 import {
-  makeCatalog, checkBooth, countLeft, cartRows, findPromos, rowsTotal, dayTotals, changesToSend, dueText,
+  makeCatalog, checkBooth, countLeft, cartRows, findPromos, rowsTotal, dayTotals, changesToSend, dueText, editStock,
 } from '../js/rules.js';
 
 function pulled(options) {
@@ -365,4 +365,39 @@ test('a bundle gets no promo, and ONE OF EACH needs different items', () => {
   assert.deepEqual(promosOf(data, line('Z1-P1', 2)), []);
   data.promos = [{ code: 'P', name: 'P', startsWith: ['CARD'], count: 2, price: 60, mix: 'ONE OF EACH', writtenAs: 'PROMO' }];
   assert.deepEqual(promosOf(data, line('ZX-C1', 2)), []);
+
+// ---- starting stock
+
+const change = (id, code, old, now, extra) =>
+  ({ id, code, item: code, old, new: now, date: '2026-01-15', time: '09:05', tried: false, ...extra });
+
+test('changes to one number join into one, from the first old to the last new', () => {
+  const first = editStock([], change('1', 'A', 5, 6));
+  const other = editStock(first, change('2', 'B', 1, 2));
+  const joined = editStock(other, change('3', 'A', 6, 9, { time: '09:10' }));
+  assert.deepEqual(joined, [change('2', 'B', 1, 2), change('3', 'A', 5, 9, { time: '09:10' })]);
+  assert.deepEqual(first, [change('1', 'A', 5, 6)]); // the old list is left alone
+});
+
+test('a number put back is no change', () => {
+  assert.deepEqual(editStock([change('1', 'A', 5, 6)], change('2', 'A', 6, 5)), []);
+  assert.deepEqual(editStock([], change('1', 'A', 5, 5)), []);
+});
+
+test('a change that was tried is not touched, and the next one comes after it', () => {
+  const tried = change('1', 'A', 5, 6, { tried: true });
+  const back = change('2', 'A', 6, 5);
+  assert.deepEqual(editStock([tried], back), [tried, back]);
+  assert.deepEqual(editStock([tried, back], change('3', 'A', 5, 8)), [tried, change('3', 'A', 6, 8)]);
+});
+
+test('stock changes are sent after the sales', () => {
+  const sale = saved([]);
+  const edits = [change('1', 'A', 5, 6, { tried: true }), change('2', 'A', 6, 7)];
+  const { tried, ...sent } = edits[0];
+  const changes = changesToSend([sale], edits);
+  assert.deepEqual(changes.map(change => change.kind), ['sale', 'stock', 'stock']);
+  assert.deepEqual(changes[1], { kind: 'stock', ...sent });
+  assert.equal(dueText([sale], edits), '1 sale, 2 stock');
+  assert.equal(dueText([saved([], { sent: true, prizes: [prize('ZK-B1')] })], [edits[0]]), '1 stock, 1 prize edit');
 });

@@ -267,24 +267,40 @@ function changeKind(sale) {
   return null;
 }
 
-/** What UPDATE SHEET has to send, oldest first. */
-export function changesToSend(sales) {
-  return sales.map(sale => ({ kind: changeKind(sale), sale })).filter(change => change.kind);
+/** A new list of stock changes with this one in it. */
+export function editStock(edits, change) {
+  const last = edits.findLast(edit => edit.code === change.code);
+  // Once a send was tried the sheet may have it, so it must stay as it is.
+  const joins = last && !last.tried;
+  const edit = joins ? { ...change, old: last.old } : change;
+  const others = joins ? edits.filter(other => other !== last) : edits;
+  return edit.old === edit.new ? others : [...others, edit];
+}
+
+/** What UPDATE SHEET has to send: sales oldest first, then stock. */
+export function changesToSend(sales, edits = []) {
+  return [
+    ...sales.map(sale => ({ kind: changeKind(sale), sale })).filter(change => change.kind),
+    ...edits.map(({ id, code, item, old, new: now, date, time }) =>
+      ({ kind: 'stock', id, code, item, old, new: now, date, time })),
+  ];
 }
 
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
 /** What is waiting, for the UPDATE SHEET button. '' if nothing is. */
-export function dueText(sales) {
-  const changes = changesToSend(sales);
+export function dueText(sales, edits = []) {
+  const changes = changesToSend(sales, edits);
   const count = kind => changes.filter(change => change.kind === kind).length;
   const added = count('sale');
   const undone = count('undo');
+  const stock = count('stock');
   const prizes = count('prizes');
   const parts = [];
   if (added && undone) parts.push(`+${added}, −${undone} sales`);
   else if (undone) parts.push(`−${plural(undone, 'sale')}`);
   else if (added) parts.push(plural(added, 'sale'));
+  if (stock) parts.push(`${stock} stock`);
   if (prizes) parts.push(plural(prizes, 'prize edit'));
   return parts.join(', ');
 }
