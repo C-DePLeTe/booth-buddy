@@ -1,6 +1,6 @@
 # How it works
 
-So far this only proves that a phone can send a sale to the sheet (Milestone 1).
+So far the page can send one fake sale to the sheet (Milestone 1). The script can also list the booths and read a booth's setup tab, but the page doesn't use that yet.
 
 ## Files
 
@@ -8,8 +8,18 @@ So far this only proves that a phone can send a sale to the sheet (Milestone 1).
 | --- | --- |
 | `index.html`, `style.css` | The page: a URL box, a key box and one button |
 | `js/app.js` | Makes one fake sale, saves it on the phone, sends it, shows the answer |
-| `apps-script/Code.gs` | Runs inside the Google Sheet. Checks the key and adds the sale's rows |
+| `apps-script/Code.gs` | Runs inside the Google Sheet. Checks the key, then does the one action asked for (below) |
 | `tests/` | Runs the page and the real `Code.gs` against a pretend sheet. `npm test` |
+
+## What the page can ask the script
+
+Every request carries the key and an `action`. A wrong key gets nothing back.
+
+| Action | Answer |
+| --- | --- |
+| `booths` | The names of all tabs ending in ` SETUP` |
+| `pull` | One booth's settings, bundles and promos. If a cell can't be read, only an error naming the tab and row. Writes nothing |
+| `send` | Adds one sale |
 
 ## One sale, from the tap to the sheet
 

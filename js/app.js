@@ -48,7 +48,7 @@ async function send() {
     const response = await fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'text/plain' },
-      body: JSON.stringify({ key, sale }),
+      body: JSON.stringify({ key, action: 'send', sale }),
       signal: AbortSignal.timeout(30000),
     });
     const answer = await response.json();
