@@ -221,11 +221,11 @@ test('a pull is blocked while a sale is open or unsent', async ({ page }) => {
   await pull(page);
   await press(page, 'Add one RED STICKER');
   await press(page, 'PULL FROM SHEET');
-  await expect(msg(page)).toHaveText('Save or clear the current sale first.');
+  await expect(page.getByRole('dialog')).toContainText('Save or clear the current sale first.');
+  await press(page, 'Close');
   await press(page, 'Save sale');
   await press(page, 'PULL FROM SHEET');
-  await expect(msg(page)).toContainText('Press UPDATE SHEET first. Still waiting to be sent: 1 sale.');
-  await expect(page.getByRole('dialog')).toBeHidden();
+  await expect(page.getByRole('dialog')).toContainText('Press UPDATE SHEET first. Still waiting to be sent: 1 sale.');
 });
 
 test('a change the sheet refuses stays on the phone, the others are cleared', async ({ page }) => {
@@ -259,7 +259,7 @@ test('many sales go in several small requests', async ({ page }) => {
   expect(script.sales()).toHaveLength(12);
 });
 
-test('a sale saved while another is being sent is still waiting afterwards', async ({ page }) => {
+test('a sale saved while another is being sent goes along', async ({ page }) => {
   await pull(page);
   await sell(page, 'RED STICKER');
   let answer;
@@ -270,7 +270,8 @@ test('a sale saved while another is being sent is still waiting afterwards', asy
   await sell(page, 'RED SMALL PRINT');
   answer();
   await expect(msg(page)).toContainText('Done');
-  await expect(updateButton(page)).toHaveText('UPDATE SHEET (1 sale)');
+  await expect(updateButton(page)).toHaveText('UPDATE SHEET (0 sales)');
+  expect(soldRows().map(([, item]) => item)).toEqual(['RED STICKER', 'RED SMALL PRINT']);
 });
 
 test('a full phone: says so, and the sale stays open', async ({ page }) => {
@@ -350,7 +351,7 @@ test('the reply got lost and the sale is undone: the sheet is told, in case it h
   await expect(row(page, 'SMALL PRINT')).toContainText('10 left');
 });
 
-test('undone while it is being sent: the undo is still waiting afterwards', async ({ page }) => {
+test('undone while it is being sent: the undo goes along', async ({ page }) => {
   await pull(page);
   await sell(page, 'RED SMALL PRINT');
   let answer;
@@ -359,7 +360,8 @@ test('undone while it is being sent: the undo is still waiting afterwards', asyn
   await press(page, 'Undo last');
   answer();
   await expect(msg(page)).toContainText('Done');
-  await expect(updateButton(page)).toHaveText('UPDATE SHEET (−1 sale)');
+  await expect(updateButton(page)).toHaveText('UPDATE SHEET (0 sales)');
+  expect(undone()).toEqual([['RED SMALL PRINT', 'UNDONE']]);
   await expect(row(page, 'SMALL PRINT')).toContainText('10 left');
 });
 
@@ -368,8 +370,10 @@ test('Undo last again undoes the sale before it, until nothing is left', async (
   await sell(page, 'RED STICKER');
   await sell(page, 'RED SMALL PRINT');
   await press(page, 'Undo last');
+  await page.waitForTimeout(600); // any faster is taken for a double tap
   await press(page, 'Undo last');
   await expect(msg(page)).toContainText('Undid RED STICKER');
+  await page.waitForTimeout(600);
   await press(page, 'Undo last');
   await expect(msg(page)).toHaveText('Nothing to undo.');
 });
@@ -583,4 +587,366 @@ test('a stock change whose answer got lost, then changed again: both arrive', as
   await expect(updateButton(page)).toHaveText('UPDATE SHEET (0 sales)');
   expect(stockCell('Z1-P1-02')).toBe(12);
   expect(script.tab('STOCK LOG').slice(1).map(cells => [cells[3], cells[4]])).toEqual([[10, 11], [11, 12]]);
+});
+
+test('the key changed while a sale is waiting: it can be typed in, and the sale is sent', async ({ page }) => {
+  await pull(page);
+  await sell(page, 'RED STICKER');
+  script = fakeScript({ tabs: fullBooth(), key: 'new-key' });
+  await updateButton(page).click();
+  await expect(msg(page)).toHaveText('Wrong key.');
+  await press(page, 'PULL FROM SHEET');
+  await press(page, 'Change URL or key');
+  await page.getByLabel('Key', { exact: true }).fill('new-key');
+  await press(page, 'Show booths');
+  await expect(page.getByRole('alert')).toContainText('Press UPDATE SHEET first');
+  await press(page, 'Pull');
+  await expect(page.getByRole('alert')).toContainText('Nothing was changed');
+  await press(page, 'Cancel');
+  await updateButton(page).click();
+  await expect(msg(page)).toContainText('Done');
+  expect(script.sales()).toHaveLength(1);
+});
+
+test('an old request that arrives late cannot bring back an undone sale', async ({ page }) => {
+  await pull(page);
+  await sell(page, 'RED STICKER');
+  mode = 'offline';
+  let late;
+  page.on('request', request => { if (request.url() === SCRIPT) late ??= request.postData(); });
+  await updateButton(page).click();
+  await expect(msg(page)).toContainText('safe to press again');
+  await press(page, 'Undo last');
+  mode = 'online';
+  await updateButton(page).click();
+  await expect(msg(page)).toContainText('Done');
+  expect(JSON.parse(late).changes[0].kind).toBe('sale');
+  script.post(late);
+  expect(script.sales()).toHaveLength(0);
+});
+
+test('two sales never get the same ID', async ({ page }) => {
+  await pull(page);
+  await page.evaluate(() => {
+    const numbers = [0.5, 0.5, 0.25];
+    Math.random = () => numbers.shift() ?? 0.75;
+  });
+  await sell(page, 'RED STICKER');
+  await sell(page, 'RED STICKER');
+  await updateButton(page).click();
+  await expect(msg(page)).toContainText('Done');
+  expect(new Set(script.sales().map(([id]) => id)).size).toBe(2);
+});
+
+test('a stock change of which only the log failed stays waiting, and can be changed back', async ({ page }) => {
+  await pull(page);
+  await press(page, 'Starting stock');
+  await press(page, 'One more RED SMALL PRINT');
+  script.failWrite('STOCK LOG');
+  await updateButton(page).click();
+  await expect(msg(page)).toContainText('1 not sent');
+  expect(stockCell('Z1-P1-02')).toBe(11);
+  await press(page, 'One less RED SMALL PRINT');
+  await updateButton(page).click();
+  await expect(msg(page)).toContainText('Done');
+  expect(stockCell('Z1-P1-02')).toBe(10);
+});
+
+test('changes while a long send is going on: nothing breaks, and an undone sale is never added', async ({ page }) => {
+  await pull(page);
+  for (let i = 0; i < 11; i++) await sell(page, i < 10 ? 'RED SMALL PRINT' : 'RED STICKER');
+  await press(page, 'Starting stock');
+  await press(page, 'One more RED STICKER');
+  let answer;
+  answering = new Promise(resolve => { answer = resolve; });
+  await updateButton(page).click();
+  await press(page, 'One more RED STICKER');
+  await press(page, 'Undo last');
+  answer();
+  await expect(msg(page)).toHaveText('Done. Everything is in the sheet.');
+  await expect(updateButton(page)).toHaveText('UPDATE SHEET (0 sales)');
+  expect(script.sales()).toHaveLength(10);
+  expect(stockCell('Z1-M1-02')).toBe(10);
+});
+
+test('the question about a changed stock number does not replace an open dialog', async ({ page }) => {
+  await pull(page);
+  await press(page, 'Starting stock');
+  await press(page, 'One more RED SMALL PRINT');
+  await press(page, 'Sell');
+  await press(page, 'Add one RED STICKER');
+  script = fakeScript({ tabs: changedStock('Z1-P1-02', 7) });
+  let answer;
+  answering = new Promise(resolve => { answer = resolve; });
+  await updateButton(page).click();
+  await press(page, 'Change the price of RED STICKER');
+  answer();
+  await expect(msg(page)).toContainText('The sheet says 7');
+  await expect(page.getByLabel('Price each, in pesos')).toBeVisible();
+  await press(page, 'Cancel');
+  await updateButton(page).click();
+  await expect(page.getByRole('dialog')).toContainText('Which one is right?');
+});
+
+test('after typing a count, the next tap works and the next box keeps its place', async ({ page }) => {
+  await pull(page);
+  await press(page, 'Starting stock');
+  await startBox(page, 'RED SMALL PRINT').fill('20');
+  await page.getByRole('button', { name: 'One more RED STICKER' }).tap();
+  await expect(startBox(page, 'RED SMALL PRINT')).toHaveValue('20');
+  await expect(startBox(page, 'RED STICKER')).toHaveValue('9');
+  await startBox(page, 'RED SMALL PRINT').fill('30');
+  await page.getByRole('button', { name: 'One more RED SMALL PRINT' }).tap();
+  await expect(startBox(page, 'RED SMALL PRINT')).toHaveValue('31');
+  await startBox(page, 'RED SMALL PRINT').fill('40');
+  await startBox(page, 'RED STICKER').tap();
+  await expect(updateButton(page)).toHaveText('UPDATE SHEET (2 stock)');
+  await page.waitForTimeout(400); // longer than the page waits before it draws
+  await expect(startBox(page, 'RED STICKER')).toBeFocused();
+  await page.getByRole('button', { name: 'BLUE', exact: true }).tap();
+  await expect(startBox(page, 'BLUE PIN')).toBeVisible();
+});
+
+const centre = async locator => { const box = await locator.boundingBox(); return [box.x + box.width / 2, box.y + box.height / 2]; };
+const undoButton = (page, title) => page.getByRole('button', { name: `Undo ${title}`, exact: true });
+const struckOut = page => page.locator('#list div.undone');
+
+test('a double tap on Undo in History undoes only that sale', async ({ page }) => {
+  await pull(page);
+  for (const name of ['RED STICKER', 'RED SMALL PRINT', 'RED PRINT BUNDLE']) await sell(page, name);
+  await updateButton(page).click();
+  await expect(msg(page)).toContainText('Done');
+  await press(page, 'History');
+  const at = await centre(undoButton(page, 'RED SMALL PRINT'));
+  await page.mouse.click(...at);
+  await page.waitForTimeout(120);
+  await page.mouse.click(...at);
+  await expect(struckOut(page)).toHaveText(['RED SMALL PRINT']);
+});
+
+test('a double tap on Undo last undoes one sale', async ({ page }) => {
+  await pull(page);
+  await sell(page, 'RED STICKER');
+  await sell(page, 'RED SMALL PRINT');
+  await press(page, 'History');
+  await page.getByRole('button', { name: 'Undo last' }).dblclick();
+  await expect(struckOut(page)).toHaveText(['RED SMALL PRINT']);
+});
+
+test('nothing moves under the finger when a send finishes', async ({ page }) => {
+  await pull(page);
+  for (const name of ['RED STICKER', 'RED SMALL PRINT', 'RED PRINT BUNDLE']) await sell(page, name);
+  await press(page, 'History');
+  const before = await centre(undoButton(page, 'RED SMALL PRINT'));
+  await updateButton(page).click();
+  await expect(msg(page)).toContainText('Done');
+  expect(await centre(undoButton(page, 'RED SMALL PRINT'))).toEqual(before);
+});
+
+test('a count being typed when an answer arrives is not taken half', async ({ page }) => {
+  await pull(page);
+  await sell(page, 'RED STICKER');
+  let answer;
+  answering = new Promise(resolve => { answer = resolve; });
+  await updateButton(page).click();
+  await press(page, 'Starting stock');
+  const box = page.getByLabel('Starting stock of RED SMALL PRINT');
+  await box.click();
+  await page.keyboard.type('15');
+  answer();
+  await expect(msg(page)).toContainText('Done');
+  await page.keyboard.type('0');
+  await page.keyboard.press('Enter');
+  await expect(box).toHaveValue('150');
+  await expect(updateButton(page)).toHaveText('UPDATE SHEET (1 stock)');
+  expect(script.tab('STOCK LOG')).toBe(null);
+});
+
+test('an undo the phone could not save is taken back', async ({ page }) => {
+  await pull(page);
+  await sell(page, 'RED SMALL PRINT');
+  await page.evaluate(() => { Storage.prototype.setItem = () => { throw new Error('full'); }; });
+  await press(page, 'Undo last');
+  await expect(msg(page)).toContainText('could not save');
+  await expect(page.locator('#money')).toContainText('₱150 in all');
+});
+
+test('a dialog closes when another window changed something', async ({ page, context }) => {
+  await pull(page);
+  await press(page, 'Add one RED SMALL PRINT');
+  await press(page, 'Add one RED SMALL PRINT');
+  await press(page, 'Change the price of RED SMALL PRINT');
+  const other = await context.newPage();
+  await other.goto(PAGE);
+  await other.getByLabel('Buyer or note').fill('x');
+  await expect(page.locator('#note')).toHaveValue('x');
+  await expect(page.getByRole('dialog')).toBeHidden(); // its line belongs to what the page knew before
+  await expect(page.locator('#count')).toHaveText('2 items');
+});
+
+const livePrizes = () => script.sales().filter(cells => cells[6] === 'PRIZE' && cells[11] !== 'UNDONE').map(cells => cells[3]);
+async function pickPrize(page, name) {
+  await press(page, 'Prizes of RAFFLE PULL');
+  await press(page, name);
+  await press(page, 'Done');
+}
+async function sendPull(page) {
+  await pull(page);
+  await press(page, 'RAFFLE');
+  await press(page, 'Add one RAFFLE PULL');
+  await press(page, 'Save sale');
+  await press(page, 'History');
+}
+
+test('a prize whose answer got lost and is taken back: the sheet is told', async ({ page }) => {
+  await sendPull(page);
+  await updateButton(page).click();
+  await expect(msg(page)).toContainText('Done');
+  await pickPrize(page, 'Add B: SMALL PRIZE');
+  mode = 'reply lost';
+  await updateButton(page).click();
+  await expect(msg(page)).toContainText('safe to press again');
+  expect(livePrizes()).toEqual(['ZK-B1']);
+  await pickPrize(page, 'Remove B: SMALL PRIZE');
+  mode = 'online';
+  await updateButton(page).click();
+  await expect(msg(page)).toContainText('Done');
+  expect(livePrizes()).toEqual([]);
+  await expect(updateButton(page)).toHaveText('UPDATE SHEET (0 sales)');
+});
+
+test('a prize swap that failed halfway and is swapped back: the sheet gets the prize again', async ({ page }) => {
+  await sendPull(page);
+  await pickPrize(page, 'Add B: SMALL PRIZE');
+  await updateButton(page).click();
+  await expect(msg(page)).toContainText('Done');
+  await pickPrize(page, 'Remove B: SMALL PRIZE');
+  await pickPrize(page, 'Add A: BIG PRIZE');
+  script.failWrite('TEST SALES', { skip: 1 });
+  await updateButton(page).click();
+  await expect(msg(page)).toContainText('1 not sent');
+  await pickPrize(page, 'Remove A: BIG PRIZE');
+  await pickPrize(page, 'Add B: SMALL PRIZE');
+  await updateButton(page).click();
+  await expect(msg(page)).toContainText('Done');
+  expect(livePrizes()).toEqual(['ZK-B1']);
+});
+
+test('a stock change that may be in the sheet stays remembered when the next try fails otherwise', async ({ page }) => {
+  await pull(page);
+  await press(page, 'Starting stock');
+  await press(page, 'One more RED SMALL PRINT');
+  script.failWrite('STOCK LOG');
+  await updateButton(page).click();
+  await expect(msg(page)).toContainText('1 not sent');
+  mode = 'first change fails';
+  await updateButton(page).click();
+  await expect(msg(page)).toContainText('1 not sent');
+  mode = 'online';
+  await press(page, 'One less RED SMALL PRINT');
+  await updateButton(page).click();
+  await expect(msg(page)).toContainText(/Done|already sent/);
+  expect(stockCell('Z1-P1-02')).toBe(10);
+});
+
+test('a refused change in the first request does not stop the later ones', async ({ page }) => {
+  await pull(page);
+  for (let i = 0; i < 12; i++) await sell(page, i < 10 ? 'RED SMALL PRINT' : 'RED STICKER');
+  script.failWrite('TEST SALES', { skip: 2 });
+  await updateButton(page).click();
+  await expect(msg(page)).toContainText('1 not sent');
+  expect(script.sales()).toHaveLength(11);
+  await updateButton(page).click();
+  await expect(msg(page)).toContainText('Done');
+  expect(script.sales()).toHaveLength(12);
+});
+
+test('the question about a changed stock number does not interrupt typing a count', async ({ page }) => {
+  await pull(page);
+  await press(page, 'Starting stock');
+  await press(page, 'One more RED SMALL PRINT');
+  script = fakeScript({ tabs: changedStock('Z1-P1-02', 7) });
+  let answer;
+  answering = new Promise(resolve => { answer = resolve; });
+  await updateButton(page).click();
+  await startBox(page, 'RED STICKER').click();
+  await page.keyboard.type('5');
+  answer();
+  await expect(msg(page)).toContainText('The sheet says 7');
+  await expect(page.getByRole('dialog')).toBeHidden();
+  await page.keyboard.type('0');
+  await page.keyboard.press('Enter');
+  await expect(startBox(page, 'RED STICKER')).toHaveValue('50');
+  await updateButton(page).click();
+  await expect(page.getByRole('dialog')).toContainText('Which one is right?');
+});
+
+test('a count being typed is not taken half when another window saves', async ({ page, context }) => {
+  await pull(page);
+  const second = await context.newPage();
+  await second.goto(PAGE);
+  await press(page, 'Starting stock');
+  await startBox(page, 'RED SMALL PRINT').click();
+  await page.keyboard.type('15');
+  await press(second, 'One more RED STICKER');
+  await page.waitForTimeout(300);
+  await page.keyboard.type('0');
+  await page.keyboard.press('Enter');
+  await expect(startBox(page, 'RED SMALL PRINT')).toHaveValue('150');
+  await expect(updateButton(page)).toHaveText('UPDATE SHEET (2 stock)');
+});
+
+test('Undo still works after the phone sets its clock back', async ({ page }) => {
+  await pull(page);
+  await sell(page, 'RED STICKER');
+  await sell(page, 'RED SMALL PRINT');
+  await press(page, 'Undo last');
+  await page.evaluate(() => { Date.now = () => 0; });
+  await page.waitForTimeout(600);
+  await press(page, 'Undo last');
+  await expect(msg(page)).toContainText('Undid RED STICKER');
+});
+
+/** Types the URL of a second pretend sheet, and returns that sheet. */
+async function typeOtherUrl(page) {
+  const other = fakeScript({ tabs: fullBooth() });
+  await page.context().route('https://other.test/exec', route => route.fulfill({
+    body: other.post(route.request().postData()), headers: { 'Access-Control-Allow-Origin': '*' },
+  }));
+  await press(page, 'PULL FROM SHEET');
+  await press(page, 'Change URL or key');
+  await page.getByLabel('Script URL').fill('https://other.test/exec');
+  await press(page, 'Show booths');
+  return other;
+}
+
+test('another URL while a sale is waiting: warns first, and going back keeps the old sheet', async ({ page }) => {
+  await pull(page);
+  await sell(page, 'RED STICKER');
+  const other = await typeOtherUrl(page);
+  await expect(page.getByRole('dialog')).toContainText('Still waiting to be sent: 1 sale.');
+  await press(page, 'Back');
+  await expect(page.getByLabel('Script URL')).toHaveValue('https://other.test/exec');
+  await press(page, 'Cancel');
+  await updateButton(page).click();
+  await expect(msg(page)).toContainText('Done');
+  expect([script.sales().length, other.sales().length]).toEqual([1, 0]);
+});
+
+test('another URL while a sale is waiting: can still be used, such as after a new deployment', async ({ page }) => {
+  await pull(page);
+  await sell(page, 'RED STICKER');
+  const other = await typeOtherUrl(page);
+  await press(page, 'Use the new URL');
+  await expect(page.getByRole('alert')).toContainText('Press UPDATE SHEET first');
+  await press(page, 'Cancel');
+  await updateButton(page).click();
+  await expect(msg(page)).toContainText('Done');
+  expect([script.sales().length, other.sales().length]).toEqual([0, 1]);
+});
+
+test('another URL with nothing waiting: no warning', async ({ page }) => {
+  await pull(page);
+  await typeOtherUrl(page);
+  await expect(page.getByLabel('Booth')).toBeVisible();
 });
