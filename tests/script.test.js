@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fakeBooth, fakeScript } from './fake-script.js';
 
+const HEADERS = ['SALE ID', 'DATE', 'TIME', 'CODE', 'ITEM', 'QTY', 'TYPE', 'PRICE', 'TOTAL', 'PAYMENT', 'BUYER / NOTE', 'STATUS'];
 const sale = {
   id: '20260115-0905-abcd', date: '2026-01-15', time: '09:05', payment: 'CASH', note: '=1+1',
   rows: [
@@ -10,41 +11,102 @@ const sale = {
   ],
 };
 const post = (script, body) => JSON.parse(script.post(JSON.stringify(body)));
-const send = (script, body) => post(script, { action: 'send', ...body });
 const SETUP = 'FAKE CON SETUP';
 const pull = (script, booth = SETUP) => post(script, { key: 'right-key', action: 'pull', booth });
+const send = (script, changes, { key = 'right-key', booth = SETUP } = {}) =>
+  post(script, { key, action: 'send', booth, changes });
 
-test('adds every row of a sale, in the right columns', () => {
+const sold = (changed = {}) => ({ kind: 'sale', sale: { ...sale, prizes: [], ...changed } });
+const DONE = { done: true };
+// The two rows of `sale`, as they land from sheet row `at` on. 46037 is how Sheets stores Jan 15 2026.
+const saleRows = (at = 4, id = sale.id) => [
+  [id, 46037, 545 / 1440, 'X-1', 'ONE', 2, 'SALE', 50, `FORMULA =F${at}*H${at}`, 'CASH', '=1+1', ''],
+  [id, 46037, 545 / 1440, '', 'TWO', 1, 'OTHER', 10, `FORMULA =F${at + 1}*H${at + 1}`, 'CASH', '=1+1', ''],
+];
+
+test('adds every row of a sale in the right columns, and answers with what is used', () => {
   const script = fakeScript();
-  assert.deepEqual(send(script, { key: 'right-key', sale }), { done: true, added: true });
-  // 46037 is how Google Sheets stores Jan 15 2026
-  assert.deepEqual(script.sales(), [
-    [sale.id, 46037, 545 / 1440, 'X-1', 'ONE', 2, 'SALE', 50, 'FORMULA =F4*H4', 'CASH', '=1+1', ''],
-    [sale.id, 46037, 545 / 1440, '', 'TWO', 1, 'OTHER', 10, 'FORMULA =F5*H5', 'CASH', '=1+1', ''],
-  ]);
+  assert.deepEqual(send(script, [sold()]), { done: true, results: [DONE], used: { 'X-1': { SALE: 2 } } });
+  assert.deepEqual(script.sales(), saleRows());
+  assert.equal(script.locked(), false);
 });
 
-test('the same sale twice is added once', () => {
+test('prizes go in the same write as the sale', () => {
   const script = fakeScript();
-  send(script, { key: 'right-key', sale });
-  assert.deepEqual(send(script, { key: 'right-key', sale }), { done: true, added: false });
-  assert.equal(script.sales().length, 2);
+  const prize = { code: 'ZK-A1', item: 'A: BIG PRIZE', qty: 1, type: 'PRIZE', price: 0 };
+  assert.deepEqual(send(script, [sold({ prizes: [prize] })]).used, { 'X-1': { SALE: 2 }, 'ZK-A1': { PRIZE: 1 } });
+  assert.deepEqual(script.sales().map(row => row[6]), ['SALE', 'OTHER', 'PRIZE']);
+});
+
+test('the same sale twice is added once, in one request or two', () => {
+  const script = fakeScript();
+  assert.deepEqual(send(script, [sold(), sold()]).results, [DONE, DONE]);
+  assert.deepEqual(send(script, [sold()]).results, [DONE]);
+  assert.deepEqual(script.sales(), saleRows());
+});
+
+test("the booth's setup tab says which tab the sales go to", () => {
+  const tabs = fakeBooth();
+  tabs[SETUP][5][1] = 'OTHER SALES';
+  tabs['OTHER SALES'] = [['TITLE'], [], HEADERS];
+  const script = fakeScript({ tabs });
+  assert.deepEqual(send(script, [sold()]).results, [DONE]);
+  assert.equal(script.tab('OTHER SALES').length, 5);
+  assert.equal(script.sales().length, 0);
+});
+
+test('one change that fails does not stop the others', () => {
+  const script = fakeScript();
+  const { results } = send(script, [sold({ id: 'a' }), sold({ id: 'b', date: undefined }), sold({ id: 'c' })]);
+  assert.deepEqual(results.map(result => result.done), [true, false, true]);
+  assert.ok(results[1].error);
+  assert.deepEqual(script.sales(), [...saleRows(4, 'a'), ...saleRows(6, 'c')]);
+});
+
+test('a write that only fails at the flush fails its own change, and a retry adds it', () => {
+  const script = fakeScript();
+  script.failWrite('TEST SALES', { late: true });
+  const { results } = send(script, [sold({ id: 'a' }), sold({ id: 'b' }), sold({ id: 'a' })]);
+  assert.deepEqual(results.map(result => result.done), [false, true, true]);
+  assert.deepEqual(script.sales(), [...saleRows(4, 'b'), ...saleRows(6, 'a')]);
+});
+
+test('writing past the last row of the grid adds rows first', () => {
+  const script = fakeScript({ maxRows: 4 });
+  assert.deepEqual(send(script, [sold({ id: 'a' }), sold({ id: 'b' })]).results, [DONE, DONE]);
+  assert.deepEqual(script.sales(), [...saleRows(4, 'a'), ...saleRows(6, 'b')]);
+});
+
+test('a day totals box that reaches further down than the sales leaves no gap, and stays', () => {
+  const box = [...Array(13).fill(''), 'DEC 1', 100];
+  const script = fakeScript({ sales: [[...box], [...box], [...box]] });
+  send(script, [sold()]);
+  assert.deepEqual(script.sales(), [...saleRows().map(row => [...row, '', 'DEC 1', 100]), box]);
+});
+
+test('a sales row it cannot read stops everything before any write', () => {
+  const script = fakeScript({ sales: [salesRow(['1', 'Z1-P1-01', 'two', 'SALE'])] });
+  const answer = send(script, [sold()]);
+  assert.deepEqual(Object.keys(answer), ['done', 'error']);
+  assert.match(answer.error, /TEST SALES row 4: QTY/);
+  assert.equal(script.sales().length, 1);
 });
 
 test('refuses a wrong key, a missing key, and a script with no key set', () => {
   const script = fakeScript();
-  assert.equal(send(script, { key: 'wrong', sale }).done, false);
-  assert.equal(send(script, { sale }).done, false);
+  assert.deepEqual(send(script, [sold()], { key: 'wrong' }), { done: false, error: 'Wrong key.' });
+  assert.deepEqual(send(script, [sold()], { key: null }), { done: false, error: 'Wrong key.' });
   assert.equal(script.sales().length, 0);
 
   const noKey = fakeScript({ key: null });
-  assert.equal(send(noKey, { key: null, sale }).done, false);
+  assert.equal(send(noKey, [sold()], { key: null }).done, false);
   assert.equal(noKey.sales().length, 0);
 });
 
-test('names a missing column and writes nothing', () => {
+test('names a missing column or booth, and writes nothing', () => {
   const script = fakeScript({ headers: ['SALE ID', 'DATE', 'STATUS'] });
-  assert.match(send(script, { key: 'right-key', sale }).error, /Column TIME is missing/);
+  assert.match(send(script, [sold()]).error, /Column TIME is missing/);
+  assert.match(send(script, [sold()], { booth: 'TEST SALES' }).error, /no booth tab called TEST SALES/);
   assert.equal(script.sales().length, 0);
 });
 

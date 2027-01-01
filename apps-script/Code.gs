@@ -4,8 +4,8 @@
  * @OnlyCurrentDoc
  */
 
-const SALES_TAB = 'TEST SALES'; // goes away when the page sends the booth it picked
-const HEADER_ROW = 3;
+const HEADER_ROW = 3; // of the setup tab and the sales tab
+const SALES_COLUMNS = ['SALE ID', 'DATE', 'TIME', 'CODE', 'ITEM', 'QTY', 'TYPE', 'PRICE', 'TOTAL', 'PAYMENT', 'BUYER / NOTE', 'STATUS'];
 
 function doPost(e) {
   let answer;
@@ -26,19 +26,40 @@ function handle(request) {
   switch (request.action) {
     case 'booths': return { done: true, booths: boothTabs() };
     case 'pull': return { done: true, ...pull(request.booth) };
-    case 'send': return send(request.sale);
+    case 'send': return send(request.booth, request.changes);
     default: return { done: false, error: 'Unknown action.' };
   }
 }
 
-function send(sale) {
+/**
+ * Makes each change, and answers for each one whether it is done. Doing the same change twice is safe:
+ * the phone sends everything again when it got no answer.
+ */
+function send(setupTab, changes) {
   // One request at a time, so two sends can't both think a sale is new.
   const lock = LockService.getScriptLock();
-  lock.waitLock(10000);
+  lock.waitLock(20000);
   try {
-    const added = addSale(sale);
-    SpreadsheetApp.flush(); // finish writing before the next request may look
-    return { done: true, added };
+    const { booth } = readSetup(setupTab, codeClaimer());
+    const readSales = () => readUsed(booth.salesTab, rowsOf(setupTab, booth.salesTab));
+    readSales(); // a row it can't read stops here, before anything is written
+    let sales = openSales(booth.salesTab);
+    const make = {
+      sale: ({ sale }) => {
+        if (!sales.has(sale.id)) sales.add(sale, sale.rows.concat(sale.prizes));
+      },
+    };
+    const results = changes.map(change => {
+      try {
+        make[change.kind](change);
+        SpreadsheetApp.flush(); // a write that fails must fail its own change, not a later one
+        return { done: true };
+      } catch (err) {
+        sales = openSales(booth.salesTab); // what is remembered of the tab may be wrong now
+        return { done: false, error: err.message };
+      }
+    });
+    return { done: true, results, used: readSales() };
   } finally {
     lock.releaseLock();
   }
@@ -53,33 +74,35 @@ function boothTabs() {
 
 /** Everything the phone needs to know about one booth. Throws at the first thing it can't read. */
 function pull(setupTab) {
-  if (!boothTabs().includes(setupTab)) throw new Error(`There is no booth tab called ${setupTab}.`);
   const claim = codeClaimer();
   const skipped = []; // rows with a name but no code
 
   const { booth, bundles, promos } = readSetup(setupTab, claim);
   const promoCodes = promos.map(promo => promo.code);
-  const rowsOf = tab => {
-    if (!SpreadsheetApp.getActiveSpreadsheet().getSheetByName(tab)) {
-      throw new Error(`${setupTab} names a tab called "${tab}", but there isn't one.`);
-    }
-    return readTab(tab);
-  };
   return {
     booth,
     bundles,
     promos,
-    ...readStock(booth, booth.stockTab ? rowsOf(booth.stockTab) : [], promoCodes, claim, skipped),
+    ...readStock(booth, booth.stockTab ? rowsOf(setupTab, booth.stockTab) : [], promoCodes, claim, skipped),
     fanService: booth.fanServiceTab
-      ? readFanService(booth.fanServiceTab, rowsOf(booth.fanServiceTab), promoCodes, claim, skipped)
+      ? readFanService(booth.fanServiceTab, rowsOf(setupTab, booth.fanServiceTab), promoCodes, claim, skipped)
       : null,
-    used: readUsed(booth.salesTab, rowsOf(booth.salesTab)),
+    used: readUsed(booth.salesTab, rowsOf(setupTab, booth.salesTab)),
     skipped,
   };
 }
 
+/** The cells of a tab that the setup tab names. */
+function rowsOf(setupTab, tab) {
+  if (!SpreadsheetApp.getActiveSpreadsheet().getSheetByName(tab)) {
+    throw new Error(`${setupTab} names a tab called "${tab}", but there isn't one.`);
+  }
+  return readTab(tab);
+}
+
 /** Reads the setup tab's three tables, which sit side by side under one header row. */
 function readSetup(tab, claim) {
+  if (!boothTabs().includes(tab)) throw new Error(`There is no booth tab called ${tab}.`);
   const rows = readTab(tab);
   const col = columnFinder(rows[HEADER_ROW - 1], tab);
 
@@ -267,44 +290,63 @@ function codeClaimer() {
   };
 }
 
-/** Adds all rows of a sale in one write. Returns false if its SALE ID is already there. */
-function addSale(sale) {
-  const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(SALES_TAB);
-  const headers = sheet.getRange(HEADER_ROW, 1, 1, sheet.getLastColumn()).getValues()[0];
-  const col = columnFinder(headers, SALES_TAB);
+/** The sales tab, ready to be written to. Rows are never deleted. */
+function openSales(tab) {
+  const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(tab);
+  const rows = readTab(tab);
+  const find = columnFinder(rows[HEADER_ROW - 1] ?? [], tab);
+  const col = Object.fromEntries(SALES_COLUMNS.map(name => [name, find(name)]));
+  const width = Math.max(...Object.values(col)) + 1; // stops before the day totals box on the right
 
-  const lastRow = sheet.getLastRow();
-  const ids = sheet.getRange(HEADER_ROW, col('SALE ID') + 1, lastRow - HEADER_ROW + 1, 1).getValues();
-  if (ids.some(([id]) => id === sale.id)) return false;
+  // The row numbers of a sale, counted from 1.
+  const rowsWith = id => rows
+    .map((cells, i) => i + 1)
+    .filter(n => n > HEADER_ROW && String(rows[n - 1][col['SALE ID']]) === id);
 
-  const width = col('STATUS') + 1; // stops before the day totals box on the right
-  const firstRow = lastRow + 1;
-  const values = [];
-  const formats = [];
-  sale.rows.forEach((item, i) => {
-    const cell = name => sheet.getRange(firstRow + i, col(name) + 1).getA1Notation();
-    const value = new Array(width).fill('');
-    const format = new Array(width).fill('General');
-    value[col('SALE ID')] = text(sale.id);
-    value[col('DATE')] = dateNumber(sale.date);
-    value[col('TIME')] = timeNumber(sale.time);
-    value[col('CODE')] = text(item.code);
-    value[col('ITEM')] = text(item.item);
-    value[col('QTY')] = Number(item.qty);
-    value[col('TYPE')] = text(item.type);
-    value[col('PRICE')] = Number(item.price);
-    value[col('TOTAL')] = `=${cell('QTY')}*${cell('PRICE')}`;
-    value[col('PAYMENT')] = text(sale.payment);
-    value[col('BUYER / NOTE')] = text(sale.note);
-    format[col('DATE')] = 'mmm d';
-    format[col('TIME')] = 'h:mm am/pm';
-    format[col('PRICE')] = '"₱"#,##0';
-    format[col('TOTAL')] = '"₱"#,##0';
-    values.push(value);
-    formats.push(format);
-  });
-  sheet.getRange(firstRow, 1, values.length, width).setValues(values).setNumberFormats(formats);
-  return true;
+  /** Writes all rows at once, so a sale can't be half written. */
+  const add = (sale, items) => {
+    // Not getLastRow: the day totals box can reach further down than the sales.
+    const lastRow = rows.reduce((last, cells, i) => cells.slice(0, width).some(cell => cell !== '') ? i + 1 : last, HEADER_ROW);
+    const firstRow = lastRow + 1;
+    makeRoom(sheet, lastRow + items.length);
+    const values = [];
+    const formats = [];
+    items.forEach((item, i) => {
+      const cell = name => sheet.getRange(firstRow + i, col[name] + 1).getA1Notation();
+      const value = new Array(width).fill('');
+      const format = new Array(width).fill('General');
+      value[col['SALE ID']] = text(sale.id);
+      value[col['DATE']] = dateNumber(sale.date);
+      value[col['TIME']] = timeNumber(sale.time);
+      value[col['CODE']] = text(item.code);
+      value[col['ITEM']] = text(item.item);
+      value[col['QTY']] = Number(item.qty);
+      value[col['TYPE']] = text(item.type);
+      value[col['PRICE']] = Number(item.price);
+      value[col['TOTAL']] = `=${cell('QTY')}*${cell('PRICE')}`;
+      value[col['PAYMENT']] = text(sale.payment);
+      value[col['BUYER / NOTE']] = text(sale.note);
+      format[col['DATE']] = 'mmm d';
+      format[col['TIME']] = 'h:mm am/pm';
+      format[col['PRICE']] = '"₱"#,##0';
+      format[col['TOTAL']] = '"₱"#,##0';
+      values.push(value);
+      formats.push(format);
+    });
+    sheet.getRange(firstRow, 1, values.length, width).setValues(values).setNumberFormats(formats);
+    // Remembered as it would be read back: without the ' that marks text.
+    values.forEach((value, i) => {
+      rows[lastRow + i] = value.map(cell => typeof cell === 'string' ? cell.replace(/^'/, '') : cell);
+    });
+  };
+
+  return { has: id => rowsWith(id).length > 0, add };
+}
+
+/** Sheets refuses to write below the last row of the grid, so rows are added first. */
+function makeRoom(sheet, lastRow) {
+  const max = sheet.getMaxRows();
+  if (lastRow > max) sheet.insertRowsAfter(max, lastRow - max);
 }
 
 /** A leading ' makes Sheets keep the rest as plain text, even if it starts with =. */

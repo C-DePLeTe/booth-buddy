@@ -101,46 +101,86 @@ export const fullBooth = () => {
   return tabs;
 };
 
-function fakeSheet(name, cells) {
-  const width = () => Math.max(...cells.map(row => row.length));
+// Behaves like a Google sheet where the script could trip over it: a grid with a last row,
+// writes only while locked, and errors that may only show up at the next flush.
+function fakeSheet(name, cells, maxRows, book) {
+  maxRows = Math.max(maxRows, cells.length);
+  const filled = row => row.some(cell => cell !== '' && cell !== undefined);
+  const lastRow = () => cells.findLastIndex(filled) + 1;
+  const width = () => Math.max(1, ...cells.map(row => row.length));
   const sheet = {
     getName: () => name,
-    getLastRow: () => cells.length,
+    getLastRow: lastRow,
     getLastColumn: width,
-    getDataRange: () => sheet.getRange(1, 1, cells.length, width()),
-    getRange: (row, col, rows = 1, cols = 1) => ({
-      getA1Notation: () => String.fromCharCode(64 + col) + row,
-      getValues: () => Array.from({ length: rows }, (_, r) =>
-        Array.from({ length: cols }, (_, c) => cells[row - 1 + r]?.[col - 1 + c] ?? '')),
-      setValues(values) {
-        // Like Sheets: a leading ' is dropped and means text, a leading = means formula.
-        values.forEach((v, r) => {
-          cells[row - 1 + r] = v.map(x => typeof x === 'string' ? x.replace(/^=/, 'FORMULA =').replace(/^'/, '') : x);
-        });
-        return this;
-      },
-      setNumberFormats() { return this; },
-    }),
+    getMaxRows: () => maxRows,
+    insertRowsAfter(after, count) {
+      if (after < cells.length) cells.splice(after, 0, ...Array.from({ length: count }, () => []));
+      maxRows += count;
+    },
+    getDataRange: () => sheet.getRange(1, 1, Math.max(1, lastRow()), width()),
+    getRange(row, col, rows = 1, cols = 1) {
+      if (row < 1 || col < 1 || rows < 1 || cols < 1 || row + rows - 1 > maxRows) {
+        throw new Error(`Outside the grid of ${name}: row ${row}, ${rows} rows, the grid has ${maxRows}.`);
+      }
+      const range = {
+        getA1Notation: () => String.fromCharCode(64 + col) + row,
+        getValues: () => Array.from({ length: rows }, (_, r) =>
+          Array.from({ length: cols }, (_, c) => cells[row - 1 + r]?.[col - 1 + c] ?? '')),
+        setValues(values) {
+          if (values.length !== rows || values.some(v => v.length !== cols)) throw new Error('The data does not fit the range.');
+          if (!book.locked) throw new Error('Written without the lock.');
+          const failure = book.failures.get(name);
+          if (failure) {
+            book.failures.delete(name);
+            if (!failure.late) throw new Error(`Could not write to ${name}.`);
+            book.pending = new Error(`Could not write to ${name}.`);
+            return range;
+          }
+          // Like Sheets: a leading ' is dropped and means text, a leading = means formula.
+          values.forEach((v, r) => {
+            while (cells.length < row + r) cells.push([]);
+            const line = cells[row - 1 + r];
+            while (line.length < col - 1) line.push('');
+            line.splice(col - 1, cols, ...v.map(x => typeof x === 'string' ? x.replace(/^=/, 'FORMULA =').replace(/^'/, '') : x));
+          });
+          return range;
+        },
+        setNumberFormats: () => range,
+      };
+      return range;
+    },
   };
   return sheet;
 }
 
-export function fakeScript({ key = 'right-key', headers = HEADERS, tabs = fakeBooth(), sales = [] } = {}) {
+export function fakeScript({ key = 'right-key', headers = HEADERS, tabs = fakeBooth(), sales = [], maxRows = 1000 } = {}) {
   const cells = [['TITLE'], [], [...headers], ...sales];
-  const sheets = Object.entries({ ...tabs, 'TEST SALES': cells }).map(([name, c]) => fakeSheet(name, c));
+  const book = { locked: false, failures: new Map(), pending: null };
+  const all = { ...tabs, 'TEST SALES': cells };
+  const sheets = Object.entries(all).map(([name, c]) => fakeSheet(name, c, maxRows, book));
   const spreadsheet = {
     getSheets: () => sheets,
     getSheetByName: name => sheets.find(sheet => sheet.getName() === name) ?? null,
   };
+  const flush = () => {
+    const error = book.pending;
+    book.pending = null;
+    if (error) throw error;
+  };
   const context = vm.createContext({
-    SpreadsheetApp: { getActiveSpreadsheet: () => spreadsheet, flush() {} },
+    SpreadsheetApp: { getActiveSpreadsheet: () => spreadsheet, flush },
     PropertiesService: { getScriptProperties: () => ({ getProperty: () => key }) },
-    LockService: { getScriptLock: () => ({ waitLock() {}, releaseLock() {} }) },
+    LockService: { getScriptLock: () => ({ waitLock() { book.locked = true; }, releaseLock() { book.locked = false; } }) },
     ContentService: { MimeType: {}, createTextOutput: body => ({ setMimeType: () => body }) },
   });
   vm.runInContext(fs.readFileSync(new URL('../apps-script/Code.gs', import.meta.url), 'utf8'), context);
+  const copy = value => JSON.parse(JSON.stringify(value));
   return {
     post: body => context.doPost({ postData: { contents: body } }),
-    sales: () => JSON.parse(JSON.stringify(cells.slice(3))),
+    sales: () => copy(cells.slice(3)),
+    tab: name => copy(all[name] ?? null),
+    locked: () => book.locked,
+    // The next write to this tab fails, right away or (late) only at the next flush.
+    failWrite: (name, { late = false } = {}) => book.failures.set(name, { late }),
   };
 }
