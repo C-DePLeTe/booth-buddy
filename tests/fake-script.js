@@ -101,6 +101,10 @@ export const fullBooth = () => {
   return tabs;
 };
 
+// A cell may be given as { formula: '=2+3', value: 5 }.
+const valueOf = cell => cell?.formula ? cell.value : cell ?? '';
+const formulaOf = cell => cell?.formula ?? (String(cell).startsWith('FORMULA ') ? String(cell).slice(8) : '');
+
 // Behaves like a Google sheet where the script could trip over it: a grid with a last row,
 // writes only while locked, and errors that may only show up at the next flush.
 function fakeSheet(name, cells, maxRows, book) {
@@ -125,7 +129,9 @@ function fakeSheet(name, cells, maxRows, book) {
       const range = {
         getA1Notation: () => String.fromCharCode(64 + col) + row,
         getValues: () => Array.from({ length: rows }, (_, r) =>
-          Array.from({ length: cols }, (_, c) => cells[row - 1 + r]?.[col - 1 + c] ?? '')),
+          Array.from({ length: cols }, (_, c) => valueOf(cells[row - 1 + r]?.[col - 1 + c]))),
+        getValue: () => valueOf(cells[row - 1]?.[col - 1]),
+        getFormula: () => formulaOf(cells[row - 1]?.[col - 1]),
         setValues(values) {
           if (values.length !== rows || values.some(v => v.length !== cols)) throw new Error('The data does not fit the range.');
           if (!book.locked) throw new Error('Written without the lock.');
@@ -162,6 +168,13 @@ export function fakeScript({ key = 'right-key', headers = HEADERS, tabs = fakeBo
   const spreadsheet = {
     getSheets: () => sheets,
     getSheetByName: name => sheets.find(sheet => sheet.getName() === name) ?? null,
+    insertSheet(name, index) {
+      if (spreadsheet.getSheetByName(name)) throw new Error(`There is already a tab called ${name}.`);
+      all[name] = [];
+      const sheet = fakeSheet(name, all[name], maxRows, book);
+      sheets.splice(index, 0, sheet);
+      return sheet;
+    },
   };
   const flush = () => {
     const error = book.pending;
