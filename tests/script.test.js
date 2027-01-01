@@ -13,8 +13,9 @@ const sale = {
 const post = (script, body) => JSON.parse(script.post(JSON.stringify(body)));
 const SETUP = 'FAKE CON SETUP';
 const pull = (script, booth = SETUP) => post(script, { key: 'right-key', action: 'pull', booth });
-const send = (script, changes, { key = 'right-key', booth = SETUP } = {}) =>
-  post(script, { key, action: 'send', booth, changes });
+let sends = 0;
+const send = (script, changes, { key = 'right-key', booth = SETUP, phone = 'phone', number = ++sends } = {}) =>
+  post(script, { key, action: 'send', booth, phone, number, changes });
 
 const sold = (changed = {}) => ({ kind: 'sale', sale: { ...sale, prizes: [], ...changed } });
 const DONE = { done: true };
@@ -319,4 +320,239 @@ test('names a missing tab, a missing header and a missing pull row', () => {
   assert.match(broken(tabs => { tabs['FAKE STOCK'][header][4] = 'ITEM'; }), new RegExp(`Column ITEMS is missing from FAKE STOCK row ${header + 1}`));
   assert.match(broken(tabs => { tabs['FAKE FAN SERVICE'][5][1] = ''; }), /Column SERVICE is missing from FAKE FAN SERVICE/);
   assert.match(broken(tabs => { tabs['FAKE STOCK'].splice(tabs['FAKE STOCK'].findIndex(cells => cells[3] === 'ZK-PULL'), 1); }), /FAKE STOCK has no ZK-PULL row/);
+});
+
+const undo = (id = sale.id) => ({ kind: 'undo', sale: { ...sale, id, prizes: [] } });
+
+test('undo marks every row of that sale UNDONE, deletes none, and leaves other sales alone', () => {
+  const script = fakeScript();
+  send(script, [sold({ id: 'a' }), sold({ id: 'b' })]);
+  assert.deepEqual(send(script, [undo('a')]), { done: true, results: [DONE], used: { 'X-1': { SALE: 2 } } });
+  const undone = row => [...row.slice(0, 11), 'UNDONE'];
+  assert.deepEqual(script.sales(), [...saleRows(4, 'a').map(undone), ...saleRows(6, 'b')]);
+});
+
+test('undo twice changes nothing the second time, and an undone sale is not added again', () => {
+  const script = fakeScript();
+  send(script, [sold(), undo()]);
+  const after = script.sales();
+  script.failWrite('TEST SALES'); // so any write at all would fail the change
+  assert.deepEqual(send(script, [undo(), sold()]).results, [DONE, DONE]);
+  assert.deepEqual(script.sales(), after);
+});
+
+test('undo of a sale that never arrived is done, and writes nothing', () => {
+  const script = fakeScript();
+  assert.deepEqual(send(script, [undo('never')]).results, [DONE]);
+  assert.equal(script.sales().length, 0);
+});
+
+test('an undo that fails is not remembered as done, and a retry marks it', () => {
+  const script = fakeScript();
+  send(script, [sold()]);
+  script.failWrite('TEST SALES', { late: true });
+  assert.equal(send(script, [undo()]).results[0].done, false);
+  assert.deepEqual(send(script, [undo()]).results, [DONE]);
+  assert.deepEqual(script.sales().map(row => row[11]), ['UNDONE', 'UNDONE']);
+});
+
+const prize = (code, qty = 1) => ({ code, item: 'A PRIZE', qty, type: 'PRIZE', price: 0 });
+const prizes = (list, id = sale.id) => ({ kind: 'prizes', sale: { ...sale, id, prizes: list } });
+const states = script => script.sales().map(row => `${row[3]} ${row[5]} ${row[6]} ${row[11]}`.trim());
+
+test('new prizes replace the old ones: old rows stay as UNDONE, the sale rows stay', () => {
+  const script = fakeScript();
+  send(script, [sold({ prizes: [prize('ZK-A1')] })]);
+  const answer = send(script, [prizes([prize('ZK-B1', 2)])]);
+  assert.deepEqual(answer.used, { 'X-1': { SALE: 2 }, 'ZK-B1': { PRIZE: 2 } });
+  assert.deepEqual(states(script), ['X-1 2 SALE', '1 OTHER', 'ZK-A1 1 PRIZE UNDONE', 'ZK-B1 2 PRIZE']);
+});
+
+test('the same prizes again change nothing, whatever their order', () => {
+  const script = fakeScript();
+  send(script, [sold(), prizes([prize('ZK-A1'), prize('ZK-B1', 2)])]);
+  const after = script.sales();
+  script.failWrite('TEST SALES'); // so any write at all would fail the change
+  const again = [prizes([prize('ZK-B1', 2), prize('ZK-A1')]), sold({ prizes: [prize('ZK-A1'), prize('ZK-B1', 2)] })];
+  assert.deepEqual(send(script, again).results, [DONE, DONE]);
+  assert.deepEqual(script.sales(), after);
+});
+
+test('a sale sent again with newer prizes gets them, without a second sale', () => {
+  const script = fakeScript();
+  send(script, [sold()]);
+  assert.deepEqual(send(script, [sold({ prizes: [prize('ZK-A1')] })]).results, [DONE]);
+  assert.deepEqual(states(script), ['X-1 2 SALE', '1 OTHER', 'ZK-A1 1 PRIZE']);
+});
+
+test('taking all prizes away marks them UNDONE', () => {
+  const script = fakeScript();
+  send(script, [sold({ prizes: [prize('ZK-A1')] }), prizes([])]);
+  assert.deepEqual(states(script), ['X-1 2 SALE', '1 OTHER', 'ZK-A1 1 PRIZE UNDONE']);
+});
+
+test('prizes for a sale that is not there fail; for an undone sale they are done, and nothing is written', () => {
+  const script = fakeScript();
+  const missing = send(script, [prizes([prize('ZK-A1')], 'never'), sold()]);
+  assert.deepEqual(missing.results, [{ done: false, error: 'This sale is not in the sheet.' }, DONE]);
+  send(script, [undo()]);
+  const after = script.sales();
+  assert.deepEqual(send(script, [prizes([prize('ZK-A1')]), sold({ prizes: [prize('ZK-A1')] })]).results, [DONE, DONE]);
+  assert.deepEqual(script.sales(), after);
+});
+
+test('a stop between marking the old prizes and adding the new ones heals on retry', () => {
+  const script = fakeScript({ maxRows: 6 });
+  send(script, [sold({ prizes: [prize('ZK-A1')] })]);
+  const rows = script.sales();
+  // The grid is full, so the add needs new rows: the write that fails is the one after the marking.
+  script.failWrite('TEST SALES', { skip: 1 });
+  assert.equal(send(script, [prizes([prize('ZK-B1')])]).results[0].done, false);
+  assert.equal(script.sales().length, rows.length);
+  assert.deepEqual(send(script, [prizes([prize('ZK-B1')])]).results, [DONE]);
+  assert.deepEqual(states(script), ['X-1 2 SALE', '1 OTHER', 'ZK-A1 1 PRIZE UNDONE', 'ZK-B1 1 PRIZE']);
+});
+
+const STOCK = 'FAKE STOCK';
+const change = (changed = {}) =>
+  ({ kind: 'stock', id: 'e1', code: 'Z1-P1-01', item: 'BIG PRINT', old: 20, new: 25, date: '2026-01-15', time: '09:05', ...changed });
+const LOG_ROW = [46037 + 545 / 1440, 'Z1-P1-01', 'BIG PRINT', 20, 25, 'e1'];
+const LOG_HEADERS = ['TIME', 'CODE', 'ITEM', 'OLD', 'NEW', 'CHANGE ID'];
+const stockRow = (tabs, code = 'Z1-P1-01') => tabs[STOCK].find(cells => cells[3] === code);
+const stockIn = (script, code) => stockRow({ [STOCK]: script.tab(STOCK) }, code)[7];
+
+// The promo row in the stock tab has no stock number, and must not get in the way.
+test('a stock change writes the one cell and logs it, and makes the log tab', () => {
+  const script = fakeScript();
+  assert.deepEqual(send(script, [change()]), { done: true, results: [DONE], used: {} });
+  const expected = fakeBooth();
+  stockRow(expected)[7] = 25;
+  assert.deepEqual(script.tab(STOCK), expected[STOCK]);
+  assert.deepEqual(script.tab('STOCK LOG'), [LOG_HEADERS, LOG_ROW]);
+  assert.equal(pull(script).items[0].stock, 25);
+});
+
+test('the same stock change twice does nothing the second time, even after the sheet moved on', () => {
+  const script = fakeScript();
+  send(script, [change()]);
+  send(script, [change({ id: 'e2', old: 25, new: 30 })]);
+  assert.deepEqual(send(script, [change()]).results, [DONE]);
+  assert.equal(stockIn(script, 'Z1-P1-01'), 30);
+  assert.equal(script.tab('STOCK LOG').length, 3);
+});
+
+test('a number changed in the sheet is refused with what the sheet has, and the rest goes on', () => {
+  const tabs = fakeBooth();
+  stockRow(tabs)[7] = 22;
+  const script = fakeScript({ tabs });
+  const { results } = send(script, [change(), sold(), change({ id: 'e2', code: 'ZK-A1', old: 1, new: 2 })]);
+  assert.deepEqual(results, [{ done: false, error: 'The sheet says 22, not 20.', sheetHas: 22 }, DONE, DONE]);
+  assert.equal(stockIn(script, 'Z1-P1-01'), 22);
+  assert.equal(stockIn(script, 'ZK-A1'), 2);
+  assert.deepEqual(script.tab('STOCK LOG').map(row => row[5]), ['CHANGE ID', 'e2']);
+});
+
+test('a cell that is a formula or not a number is refused, and nothing is written', () => {
+  for (const typed of [{ formula: '=10+10', value: 20 }, '', 'twenty']) {
+    const tabs = fakeBooth();
+    stockRow(tabs)[7] = typed;
+    const script = fakeScript({ tabs });
+    const [result] = send(script, [change()]).results;
+    assert.equal(result.done, false);
+    assert.match(result.error, /STOCK is not/);
+    assert.deepEqual(stockIn(script, 'Z1-P1-01'), typed);
+    assert.equal(script.tab('STOCK LOG'), null);
+  }
+});
+
+test('an unknown code, or a code typed twice, is refused', () => {
+  const tabs = fakeBooth();
+  stockRow(tabs, 'Z1-P1-02')[3] = 'Z1-P1-01';
+  assert.match(send(fakeScript({ tabs }), [change()]).results[0].error, /already used/);
+  assert.match(send(fakeScript(), [change({ code: 'GONE' })]).results[0].error, /GONE is not in FAKE STOCK/);
+});
+
+test('a cell that is already the new number still gets its log row', () => {
+  const tabs = fakeBooth();
+  stockRow(tabs)[7] = 25;
+  const script = fakeScript({ tabs });
+  assert.deepEqual(send(script, [change()]).results, [DONE]);
+  assert.deepEqual(script.tab('STOCK LOG'), [LOG_HEADERS, LOG_ROW]);
+});
+
+test('a stop between the cell and the log heals on retry', () => {
+  for (const late of [false, true]) {
+    const script = fakeScript();
+    send(script, [change({ id: 'e0', code: 'ZK-A1', old: 1, new: 2 })]); // so the log tab exists
+    script.failWrite('STOCK LOG', { late });
+    assert.equal(send(script, [change()]).results[0].done, false);
+    assert.equal(stockIn(script, 'Z1-P1-01'), 25);
+    assert.deepEqual(send(script, [change()]).results, [DONE]);
+    assert.deepEqual(script.tab('STOCK LOG').map(row => row[5]), ['CHANGE ID', 'e0', 'e1']);
+  }
+});
+
+test('a cell write that fails late is not logged as done', () => {
+  const script = fakeScript();
+  script.failWrite(STOCK, { late: true });
+  assert.equal(send(script, [change()]).results[0].done, false);
+  assert.equal(stockIn(script, 'Z1-P1-01'), 20);
+  assert.deepEqual(send(script, [change()]).results, [DONE]);
+  assert.equal(stockIn(script, 'Z1-P1-01'), 25);
+});
+
+test('a log tab left empty by a stop gets its headers, and rows are added past its grid', () => {
+  const script = fakeScript({ tabs: { ...fakeBooth(), 'STOCK LOG': [] } });
+  assert.deepEqual(send(script, [change()]).results, [DONE]);
+  assert.deepEqual(script.tab('STOCK LOG'), [LOG_HEADERS, LOG_ROW]);
+
+  const full = [LOG_HEADERS, ...Array.from({ length: 99 }, (_, i) => [1, 'X', 'X', 0, 1, `old${i}`])];
+  const other = fakeScript({ tabs: { ...fakeBooth(), 'STOCK LOG': full }, maxRows: 100 });
+  assert.deepEqual(send(other, [change()]).results, [DONE]);
+  assert.deepEqual(other.tab('STOCK LOG')[100], LOG_ROW);
+});
+
+test('the log columns are found by header, and a missing one stops before the cell is changed', () => {
+  const moved = fakeScript({ tabs: { ...fakeBooth(), 'STOCK LOG': [[...LOG_HEADERS].reverse()] } });
+  send(moved, [change()]);
+  assert.deepEqual(send(moved, [change()]).results, [DONE]);
+  assert.deepEqual(moved.tab('STOCK LOG').slice(1), [[...LOG_ROW].reverse()]);
+
+  const broken = fakeScript({ tabs: { ...fakeBooth(), 'STOCK LOG': [LOG_HEADERS.slice(0, 5)] } });
+  assert.match(send(broken, [change()]).results[0].error, /Column CHANGE ID is missing from STOCK LOG/);
+  assert.equal(stockIn(broken, 'Z1-P1-01'), 20);
+});
+
+test('names and notes that start with = stay text', () => {
+  const script = fakeScript();
+  send(script, [change({ item: '=1+1' }), sold({ rows: [{ code: '=A', item: '=B', qty: 1, type: 'SALE', price: 1 }] })]);
+  assert.equal(script.tab('STOCK LOG')[1][2], '=1+1');
+  assert.deepEqual(script.sales()[0].slice(3, 5), ['=A', '=B']);
+  assert.equal(script.sales()[0][10], '=1+1');
+});
+
+test('an unreadable sales row stops a stock change too', () => {
+  const script = fakeScript({ sales: [salesRow(['1', 'Z1-P1-01', 'two', 'SALE'])] });
+  assert.equal(send(script, [change()]).done, false);
+  assert.equal(stockIn(script, 'Z1-P1-01'), 20);
+});
+
+
+test('a send that arrives after a newer one does nothing, so an undone sale stays undone', () => {
+  const script = fakeScript();
+  assert.deepEqual(send(script, [{ ...sold(), kind: 'undo' }], { number: 1002 }).results, [DONE]);
+  const late = send(script, [sold()], { number: 1001 });
+  assert.equal(late.done, false);
+  assert.match(late.error, /newer request/);
+  assert.deepEqual(script.sales(), []);
+  assert.equal(send(script, [sold()], { number: 1002 }).done, false); // the same one twice
+  assert.equal(send(script, [sold()], { number: undefined }).done, false);
+  assert.equal(send(script, [sold()], { phone: 'new phone', number: 1 }).done, true);
+});
+
+test('a stock change that failed says if the cell may have the new number', () => {
+  const script = fakeScript();
+  script.failWrite('STOCK LOG');
+  assert.equal(send(script, [change()]).results[0].written, true);
+  assert.equal('written' in send(script, [change({ id: 'other', old: 77, new: 78 })]).results[0], false);
 });

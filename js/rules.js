@@ -104,12 +104,19 @@ export function countLeft(data, { sales = [], edits = [], cartRows = [] } = {}) 
     tally[code] ??= {};
     tally[code][type] = (tally[code][type] ?? 0) + qty;
   };
-  const addRows = rows => rows.forEach(row => add(row.code, row.type, row.qty));
+  const addRows = (rows, sign = 1) => rows.forEach(row => add(row.code, row.type, sign * row.qty));
   for (const [code, types] of Object.entries(data.used)) {
     for (const [type, qty] of Object.entries(types)) add(code, type, qty);
   }
   for (const sale of sales) {
     if (!sale.sent && !sale.undone) addRows([...sale.rows, ...sale.prizes]);
+    // The sheet still counts it, so give back what it holds until the undo arrives.
+    if (sale.sent && sale.undone && !sale.undoSent) addRows([...sale.rows, ...sale.sentPrizes], -1);
+    // Prizes picked or changed after the send: only the difference is missing from the sheet.
+    if (sale.sent && !sale.undone) {
+      addRows(sale.prizes);
+      addRows(sale.sentPrizes, -1);
+    }
   }
   addRows(cartRows);
   const count = (code, types = Object.keys(tally[code] ?? {})) =>
@@ -157,16 +164,84 @@ export function countLeft(data, { sales = [], edits = [], cartRows = [] } = {}) 
   return { left, films, start, used };
 }
 
+const groupsOf = (units, size) =>
+  Array.from({ length: Math.floor(units.length / size) }, (_, i) => units.slice(i * size, (i + 1) * size));
+
+/** Groups in which every unit is another thing. */
+function differentGroups(units, size) {
+  const piles = new Map();
+  for (const unit of units) piles.set(unit.code, [...(piles.get(unit.code) ?? []), unit]);
+  const groups = [];
+  for (;;) {
+    // Taking from the highest piles first makes the most groups.
+    const open = [...piles.values()].filter(pile => pile.length).sort((a, b) => b.length - a.length);
+    if (open.length < size) return groups;
+    groups.push(open.slice(0, size).map(pile => pile.shift()));
+  }
+}
+
+/** Which units of the cart each promo takes. A unit counts for one promo only, and a skipped promo takes none. */
+function usePromos(data, byCode, cart) {
+  const units = cart.lines.flatMap((line, at) => {
+    const thing = byCode[line.code];
+    // Only at the normal price, and a bundle is a discount already.
+    if (!thing || thing.kind === 'bundle' || (line.price ?? thing.price) !== thing.price) return [];
+    return Array.from({ length: line.qty }, () => ({ at, code: thing.code, name: thing.name, price: thing.price }));
+  });
+
+  const taken = new Set();
+  return data.promos.map(promo => {
+    const free = units.filter(unit => !taken.has(unit) && matches(promo, unit)).sort((a, b) => b.price - a.price);
+    // A SET row stands for one of each, so its units have to differ too.
+    const different = promo.mix === 'ONE OF EACH' || promo.writtenAs === 'SET';
+    const groups = (different ? differentGroups(free, promo.count) : groupsOf(free, promo.count))
+      .map(units => ({ units, discount: units.reduce((total, unit) => total + unit.price, 0) - promo.price }))
+      .filter(group => group.discount > 0);
+    const off = Boolean(cart.off[promo.code]);
+    if (!off) groups.forEach(group => group.units.forEach(unit => taken.add(unit)));
+    return { promo, off, groups };
+  }).filter(found => found.groups.length);
+}
+
+/** The promos this cart earns, skipped ones too, so they can be switched back on. */
+export function findPromos(data, cart) {
+  return usePromos(data, makeCatalog(data).byCode, cart).map(({ promo, off, groups }) => ({
+    code: promo.code, name: promo.name, times: groups.length, off,
+    discount: groups.reduce((total, group) => total + group.discount, 0),
+  }));
+}
+
 /** The rows a cart is saved as, without prizes. A line's price is null for the normal price. */
 export function cartRows(data, cart) {
   const { byCode } = makeCatalog(data);
-  return cart.lines.map(({ code, name, qty, price }) => {
+  const rows = cart.lines.map(({ code, name, qty, price }) => {
     if (!code) return { code: '', item: name, qty, type: 'OTHER', price }; // not on the list, or a tip
     const thing = byCode[code];
     const charged = price ?? thing.price;
     const type = thing.kind === 'bundle' ? 'SET' : charged > 0 ? 'SALE' : 'FREE';
     return { code, item: thing.full, qty, type, price: charged };
   });
+
+  // Written the way the sheet's formulas count them.
+  const extra = [];
+  for (const { promo, off, groups } of usePromos(data, byCode, cart)) {
+    if (off) continue;
+    const add = (item, qty, type, price) => extra.push({ code: promo.code, item, qty, type, price });
+    if (promo.writtenAs === 'PROMO') {
+      // The items stay as sold. Groups that save differently need a row each.
+      const times = new Map();
+      for (const { discount } of groups) times.set(discount, (times.get(discount) ?? 0) + 1);
+      for (const [discount, qty] of times) add(promo.name, qty, 'PROMO', -discount);
+    } else if (promo.writtenAs === 'FREE') {
+      for (const { units } of groups) rows[units.at(-1).at].qty--;
+      const service = data.fanService.services.find(service => service.code === promo.code);
+      add(service.name, groups.length, 'FREE', 0);
+    } else {
+      for (const { units } of groups) for (const unit of units) rows[unit.at].qty--;
+      add(promo.name, groups.length, 'SET', promo.price);
+    }
+  }
+  return [...rows.filter(row => row.qty > 0), ...extra];
 }
 
 export const rowsTotal = rows => rows.reduce((total, row) => total + row.qty * row.price, 0);
@@ -181,15 +256,52 @@ export function dayTotals(sales, date) {
   return { cash, gcash, all: cash + gcash };
 }
 
-/** What UPDATE SHEET has to send, oldest first. */
-export function changesToSend(sales) {
-  return sales.filter(sale => !sale.sent && !sale.undone).map(sale => ({ kind: 'sale', sale }));
+// Compared by count, so the same prizes picked in another order are no change.
+const prizeList = rows => rows.flatMap(row => Array(row.qty).fill(row.code)).sort().join();
+
+function changeKind(sale) {
+  if (!sale.sent && !sale.undone) return 'sale';
+  // One that was tried may be in the sheet even though no answer came back.
+  if (sale.undone && !sale.undoSent && (sale.sent || sale.tried)) return 'undo';
+  // Tried without a clear answer: the sheet may have other prizes than the last ones it confirmed.
+  if (!sale.undone && (sale.tried || prizeList(sale.prizes) !== prizeList(sale.sentPrizes))) return 'prizes';
+  return null;
+}
+
+/** A new list of stock changes with this one in it. */
+export function editStock(edits, change) {
+  const last = edits.findLast(edit => edit.code === change.code);
+  // Once a send was tried the sheet may have it, so it must stay as it is.
+  const joins = last && !last.tried;
+  const edit = joins ? { ...change, old: last.old } : change;
+  const others = joins ? edits.filter(other => other !== last) : edits;
+  return edit.old === edit.new ? others : [...others, edit];
+}
+
+/** What UPDATE SHEET has to send: sales oldest first, then stock. */
+export function changesToSend(sales, edits = []) {
+  return [
+    ...sales.map(sale => ({ kind: changeKind(sale), sale })).filter(change => change.kind),
+    ...edits.map(({ id, code, item, old, new: now, date, time }) =>
+      ({ kind: 'stock', id, code, item, old, new: now, date, time })),
+  ];
 }
 
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
 /** What is waiting, for the UPDATE SHEET button. '' if nothing is. */
-export function dueText(sales) {
-  const added = changesToSend(sales).length;
-  return added ? plural(added, 'sale') : '';
+export function dueText(sales, edits = []) {
+  const changes = changesToSend(sales, edits);
+  const count = kind => changes.filter(change => change.kind === kind).length;
+  const added = count('sale');
+  const undone = count('undo');
+  const stock = count('stock');
+  const prizes = count('prizes');
+  const parts = [];
+  if (added && undone) parts.push(`+${added}, −${undone} sales`);
+  else if (undone) parts.push(`−${plural(undone, 'sale')}`);
+  else if (added) parts.push(plural(added, 'sale'));
+  if (stock) parts.push(`${stock} stock`);
+  if (prizes) parts.push(plural(prizes, 'prize edit'));
+  return parts.join(', ');
 }

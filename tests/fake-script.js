@@ -101,6 +101,10 @@ export const fullBooth = () => {
   return tabs;
 };
 
+// A cell may be given as { formula: '=2+3', value: 5 }.
+const valueOf = cell => cell?.formula ? cell.value : cell ?? '';
+const formulaOf = cell => cell?.formula ?? (String(cell).startsWith('FORMULA ') ? String(cell).slice(8) : '');
+
 // Behaves like a Google sheet where the script could trip over it: a grid with a last row,
 // writes only while locked, and errors that may only show up at the next flush.
 function fakeSheet(name, cells, maxRows, book) {
@@ -125,12 +129,14 @@ function fakeSheet(name, cells, maxRows, book) {
       const range = {
         getA1Notation: () => String.fromCharCode(64 + col) + row,
         getValues: () => Array.from({ length: rows }, (_, r) =>
-          Array.from({ length: cols }, (_, c) => cells[row - 1 + r]?.[col - 1 + c] ?? '')),
+          Array.from({ length: cols }, (_, c) => valueOf(cells[row - 1 + r]?.[col - 1 + c]))),
+        getValue: () => valueOf(cells[row - 1]?.[col - 1]),
+        getFormula: () => formulaOf(cells[row - 1]?.[col - 1]),
         setValues(values) {
           if (values.length !== rows || values.some(v => v.length !== cols)) throw new Error('The data does not fit the range.');
           if (!book.locked) throw new Error('Written without the lock.');
           const failure = book.failures.get(name);
-          if (failure) {
+          if (failure && failure.skip-- <= 0) {
             book.failures.delete(name);
             if (!failure.late) throw new Error(`Could not write to ${name}.`);
             book.pending = new Error(`Could not write to ${name}.`);
@@ -145,6 +151,7 @@ function fakeSheet(name, cells, maxRows, book) {
           });
           return range;
         },
+        setValue: value => range.setValues([[value]]),
         setNumberFormats: () => range,
       };
       return range;
@@ -161,15 +168,23 @@ export function fakeScript({ key = 'right-key', headers = HEADERS, tabs = fakeBo
   const spreadsheet = {
     getSheets: () => sheets,
     getSheetByName: name => sheets.find(sheet => sheet.getName() === name) ?? null,
+    insertSheet(name, index) {
+      if (spreadsheet.getSheetByName(name)) throw new Error(`There is already a tab called ${name}.`);
+      all[name] = [];
+      const sheet = fakeSheet(name, all[name], maxRows, book);
+      sheets.splice(index, 0, sheet);
+      return sheet;
+    },
   };
   const flush = () => {
     const error = book.pending;
     book.pending = null;
     if (error) throw error;
   };
+  const properties = new Map();
   const context = vm.createContext({
     SpreadsheetApp: { getActiveSpreadsheet: () => spreadsheet, flush },
-    PropertiesService: { getScriptProperties: () => ({ getProperty: () => key }) },
+    PropertiesService: { getScriptProperties: () => ({ getProperty: name => name === 'KEY' ? key : properties.get(name) ?? null, setProperty: (name, value) => properties.set(name, value) }) },
     LockService: { getScriptLock: () => ({ waitLock() { book.locked = true; }, releaseLock() { book.locked = false; } }) },
     ContentService: { MimeType: {}, createTextOutput: body => ({ setMimeType: () => body }) },
   });
@@ -180,7 +195,7 @@ export function fakeScript({ key = 'right-key', headers = HEADERS, tabs = fakeBo
     sales: () => copy(cells.slice(3)),
     tab: name => copy(all[name] ?? null),
     locked: () => book.locked,
-    // The next write to this tab fails, right away or (late) only at the next flush.
-    failWrite: (name, { late = false } = {}) => book.failures.set(name, { late }),
+    // A write to this tab fails (the next one, or after `skip` good ones), right away or (late) only at the next flush.
+    failWrite: (name, { late = false, skip = 0 } = {}) => book.failures.set(name, { late, skip }),
   };
 }

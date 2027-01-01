@@ -4,6 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>BoothBuddy</title>
+<meta name="theme-color" content="#1746d1">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -11,10 +15,11 @@
   <div class="row"><h1 class="grow" id="booth"></h1><button id="pull">PULL FROM SHEET</button></div>
   <p id="pulled"></p>
   <p id="money"></p>
-  <button id="update"></button>
+  <div class="row" id="actions"><button id="undo">Undo last</button><button class="grow" id="update"></button></div>
   <p id="warning">Unsent sales are only on this phone. Clearing the browser's data deletes them.</p>
 </div></header>
 <main class="wrap">
+  <nav class="row" id="menu" aria-label="Menu"><button class="grow" id="mode-sell">Sell</button><button class="grow" id="mode-stock">Starting stock</button><button class="grow" id="mode-history">History</button></nav>
   <div class="row chips" id="chips"></div>
   <div id="list"></div>
 </main>
