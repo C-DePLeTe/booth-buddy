@@ -15,7 +15,10 @@ input,select{padding:6px 10px;width:100%}
 :focus-visible{outline:3px solid #f5a300;outline-offset:1px}
 button[aria-pressed=true],button.main{background:var(--blue);border-color:var(--blue);color:#fff;font-weight:600}
 header button{background:#fff;color:#1746d1;border-color:#fff;font-weight:600}
-#update{width:100%;margin-top:10px}
+header #undo{background:transparent;color:#fff}
+#actions{margin-top:10px}
+#menu{margin:12px 0}
+.undone{text-decoration:line-through}
 .chips{flex-wrap:wrap;margin:12px 0 6px}
 .item{padding:9px 0;border-top:1px solid var(--line)}
 .sub{font-size:14px;color:var(--dim)}

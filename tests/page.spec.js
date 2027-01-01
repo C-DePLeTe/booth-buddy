@@ -292,3 +292,84 @@ test('open in two windows: neither loses the sale of the other', async ({ page, 
   await sell(second, 'RED SMALL PRINT');
   await expect(updateButton(page)).toHaveText('UPDATE SHEET (2 sales)');
 });
+
+const undone = () => script.sales().map(cells => [cells[4], cells[11]]);
+
+test('undo before sending: the stock comes back and the sheet never hears of it', async ({ page }) => {
+  await pull(page);
+  await sell(page, 'RED STICKER');
+  await sell(page, 'RED SMALL PRINT');
+  await press(page, 'Undo last');
+  await expect(msg(page)).toHaveText('Undid RED SMALL PRINT, ₱150 Cash.');
+  await expect(row(page, 'SMALL PRINT')).toContainText('10 left');
+  await expect(page.locator('#money')).toContainText('₱0 in all');
+  await expect(updateButton(page)).toHaveText('UPDATE SHEET (1 sale)');
+  await updateButton(page).click();
+  await expect(msg(page)).toContainText('Done');
+  expect(undone()).toEqual([['RED STICKER', '']]);
+});
+
+test('undo after sending, from History: marked UNDONE in the sheet', async ({ page }) => {
+  await pull(page);
+  await sell(page, 'RED SMALL PRINT', 'RED STICKER');
+  await sell(page, 'RED PRINT BUNDLE');
+  await updateButton(page).click();
+  await expect(msg(page)).toContainText('Done');
+
+  await press(page, 'History');
+  await expect(page.locator('#list .item')).toHaveCount(2);
+  await expect(page.locator('#list .item').first()).toContainText('RED PRINT BUNDLE');
+  await expect(page.locator('#list .item').first()).toContainText('₱300 Cash · on the sheet');
+  await press(page, 'Undo RED SMALL PRINT, RED STICKER (free)');
+  await expect(msg(page)).toContainText('Press UPDATE SHEET to mark it undone there.');
+  await expect(row(page, 'RED SMALL PRINT')).toContainText('undone');
+  await expect(updateButton(page)).toHaveText('UPDATE SHEET (−1 sale)');
+  await press(page, 'Sell');
+  await expect(row(page, 'SMALL PRINT')).toContainText('9 left');
+
+  await updateButton(page).click();
+  await expect(msg(page)).toContainText('Done');
+  expect(undone()).toEqual([['RED SMALL PRINT', 'UNDONE'], ['RED STICKER', 'UNDONE'], ['RED PRINT BUNDLE', '']]);
+  await expect(row(page, 'SMALL PRINT')).toContainText('9 left');
+  await updateButton(page).click();
+  await expect(msg(page)).toHaveText('Everything is already sent.');
+});
+
+test('the reply got lost and the sale is undone: the sheet is told, in case it has the sale', async ({ page }) => {
+  await pull(page);
+  await sell(page, 'RED SMALL PRINT');
+  mode = 'reply lost';
+  await updateButton(page).click();
+  await expect(msg(page)).toContainText('safe to press again');
+  await press(page, 'Undo last');
+  await expect(updateButton(page)).toHaveText('UPDATE SHEET (−1 sale)');
+  mode = 'online';
+  await updateButton(page).click();
+  await expect(msg(page)).toContainText('Done');
+  expect(undone()).toEqual([['RED SMALL PRINT', 'UNDONE']]);
+  await expect(row(page, 'SMALL PRINT')).toContainText('10 left');
+});
+
+test('undone while it is being sent: the undo is still waiting afterwards', async ({ page }) => {
+  await pull(page);
+  await sell(page, 'RED SMALL PRINT');
+  let answer;
+  answering = new Promise(resolve => { answer = resolve; });
+  await updateButton(page).click();
+  await press(page, 'Undo last');
+  answer();
+  await expect(msg(page)).toContainText('Done');
+  await expect(updateButton(page)).toHaveText('UPDATE SHEET (−1 sale)');
+  await expect(row(page, 'SMALL PRINT')).toContainText('10 left');
+});
+
+test('Undo last again undoes the sale before it, until nothing is left', async ({ page }) => {
+  await pull(page);
+  await sell(page, 'RED STICKER');
+  await sell(page, 'RED SMALL PRINT');
+  await press(page, 'Undo last');
+  await press(page, 'Undo last');
+  await expect(msg(page)).toContainText('Undid RED STICKER');
+  await press(page, 'Undo last');
+  await expect(msg(page)).toHaveText('Nothing to undo.');
+});

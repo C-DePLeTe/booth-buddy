@@ -15,7 +15,7 @@ const say = text => { $('msg').textContent = text; };
 
 const emptyCart = () => ({ lines: [], off: {}, prizes: [], note: '', payment: 'CASH' });
 
-// What this phone knows: { tab, pulledAt, data, group, cart, sales }, or null before the first pull.
+// What this phone knows: { tab, pulledAt, data, mode, group, cart, sales }, or null before the first pull.
 // sales holds every booth's sales, each with the tab it belongs to.
 let state;
 let catalog;
@@ -136,7 +136,7 @@ function useBooth(tab, data) {
   const pulledAt = new Date().toLocaleString('en', { timeZone: 'Asia/Manila', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
   const next = makeCatalog(data);
   const group = next.groups.find(({ name }) => name === state?.group) ?? next.groups[0];
-  const pulled = { tab, pulledAt, data, group: group?.name, cart: emptyCart(), sales: state?.sales ?? [] };
+  const pulled = { tab, pulledAt, data, mode: 'sell', group: group?.name, cart: emptyCart(), sales: state?.sales ?? [] };
   save(pulled);
   open();
   say(`Pulled ${data.booth.name}.${data.skipped.length ? ` Left out, because they have no code: ${data.skipped.join(', ')}.` : ''}`);
@@ -182,6 +182,21 @@ function saveSale() {
   draw();
 }
 
+// ---- undo
+
+function undo(sale) {
+  sale.undone = true;
+  if (!keep()) return;
+  const mayBeInSheet = sale.sent || sale.tried;
+  say(`Undid ${titleOf(sale)}, ${peso(rowsTotal(sale.rows))} ${PAYMENTS[sale.payment]}.${mayBeInSheet ? ' Press UPDATE SHEET to mark it undone there.' : ''}`);
+}
+
+function undoLast() {
+  const last = boothSales().findLast(sale => !sale.undone);
+  if (last) undo(last);
+  else say('Nothing to undo.');
+}
+
 // ---- send to the sheet
 
 const PER_REQUEST = 10; // small enough for the sheet to answer in time
@@ -220,6 +235,10 @@ const savedSale = ({ id }) => state.sales.find(sale => sale.id === id);
 /** The change is what was sent. The sale itself may have changed while waiting for the answer. */
 function markDone(change) {
   const sale = savedSale(change.sale);
+  if (change.kind === 'undo') {
+    sale.undoSent = true;
+    return;
+  }
   sale.sent = true;
   sale.sentPrizes = change.sale.prizes;
 }
@@ -227,12 +246,13 @@ function markDone(change) {
 // ---- draw
 
 const PAYMENTS = { CASH: 'Cash', GCASH: 'GCash' };
+const MODES = ['sell', 'history'];
 const press = (button, pressed) => { button.ariaPressed = String(pressed); };
 
 function draw() {
   $('booth').textContent = state?.data.booth.name ?? 'BoothBuddy';
   $('pulled').textContent = state ? `Pulled ${state.pulledAt}` : 'Press PULL FROM SHEET to start.';
-  for (const id of ['money', 'update', 'warning', 'cart']) $(id).hidden = !state;
+  for (const id of ['money', 'actions', 'warning', 'menu', 'chips', 'cart']) $(id).hidden = !state;
   $('pull').disabled = $('update').disabled = sending;
   if (!state) return;
 
@@ -241,6 +261,9 @@ function draw() {
   const due = dueText(boothSales());
   $('update').textContent = `UPDATE SHEET (${due || '0 sales'})`;
   $('warning').hidden = !due;
+  for (const mode of MODES) press($(`mode-${mode}`), mode === state.mode);
+  $('chips').hidden = $('cart').hidden = state.mode !== 'sell';
+  if (state.mode === 'history') return drawHistory();
   drawCart();
 
   $('chips').replaceChildren(...catalog.groups.map(({ name }) => {
@@ -269,6 +292,27 @@ function drawThing(thing, left) {
   step('+', `Add one ${thing.full}`, () => add(thing)));
 }
 
+/** What was sold, in words. */
+const titleOf = sale => sale.rows.filter(row => row.type !== 'PROMO')
+  .map(row => row.item + (row.qty > 1 ? ` ×${row.qty}` : '') + (row.type === 'FREE' ? ' (free)' : '')).join(', ');
+
+function drawHistory() {
+  const sales = boothSales().reverse(); // newest first
+  const today = now().date;
+  $('list').replaceChildren(...sales.map(sale => {
+    const title = titleOf(sale);
+    const status = sale.undone ? 'undone' : sale.sent ? 'on the sheet' : 'not sent yet';
+    const when = new Date(`${sale.date}T${sale.time}`).toLocaleString('en', { hour: 'numeric', minute: '2-digit', ...(sale.date === today ? {} : { month: 'short', day: 'numeric' }) });
+    const facts = [when, `${peso(rowsTotal(sale.rows))} ${PAYMENTS[sale.payment]}`, status].join(' · ');
+    return el('div', { className: 'row item' }, el('div', { className: 'grow' },
+      el('div', { className: sale.undone ? 'undone' : '', textContent: title }),
+      el('div', { className: 'sub', textContent: facts }),
+      ...(sale.note ? [el('div', { className: 'sub', textContent: `Note: ${sale.note}` })] : [])),
+    ...(sale.undone ? [] : [Object.assign(button('Undo', () => undo(sale)), { ariaLabel: `Undo ${title}` })]));
+  }));
+  if (!sales.length) $('list').replaceChildren(el('p', { className: 'sub', textContent: 'No sales yet.' }));
+}
+
 function drawCart() {
   const { cart } = state;
   const rows = cartRows(state.data, cart);
@@ -290,7 +334,9 @@ function drawCart() {
 
 $('pull').onclick = startPull;
 $('update').onclick = update;
+$('undo').onclick = undoLast;
 $('save').onclick = saveSale;
+for (const mode of MODES) $(`mode-${mode}`).onclick = () => { state.mode = mode; say(''); keep(); };
 $('note').oninput = () => { state.cart.note = $('note').value; keep(); };
 for (const payment in PAYMENTS) $(`pay-${payment}`).onclick = () => { state.cart.payment = payment; keep(); };
 // The page may be open twice, as a tab and from the home screen. Both must work on the same sales.

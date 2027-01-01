@@ -11,10 +11,11 @@
   <div class="row"><h1 class="grow" id="booth"></h1><button id="pull">PULL FROM SHEET</button></div>
   <p id="pulled"></p>
   <p id="money"></p>
-  <button id="update"></button>
+  <div class="row" id="actions"><button id="undo">Undo last</button><button class="grow" id="update"></button></div>
   <p id="warning">Unsent sales are only on this phone. Clearing the browser's data deletes them.</p>
 </div></header>
 <main class="wrap">
+  <nav class="row" id="menu" aria-label="Menu"><button class="grow" id="mode-sell">Sell</button><button class="grow" id="mode-history">History</button></nav>
   <div class="row chips" id="chips"></div>
   <div id="list"></div>
 </main>

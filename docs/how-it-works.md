@@ -1,6 +1,6 @@
 # How it works
 
-The page can pull a booth from the sheet, sell from it, and send the sales back (Milestone 3).
+The page can pull a booth from the sheet, sell from it, undo sales, and send everything back (Milestone 4).
 
 ## Files
 
@@ -54,4 +54,6 @@ The script doesn't work out what is left. It sends the counts, and `rules.js` do
 5. If the sale's ID is already in the sales tab, nothing is written and the answer is "done". If not, all its rows are written at once.
 6. The phone clears only what is done. With no answer everything stays, and pressing again can't add a sale twice.
 
-Left = starting stock − used in the sheet − used by sales that aren't sent yet. After a send, the sheet's new counts replace the old ones.
+Undo marks the sale on the phone. If the sheet may already have it, the next UPDATE SHEET marks its rows UNDONE there; rows are never deleted. That includes a sale whose answer got lost. A sale that was never sent is simply not sent.
+
+Left = starting stock − used in the sheet − used by sales that aren't sent yet + given back by undos that aren't sent yet. After a send, the sheet's new counts replace the old ones.
