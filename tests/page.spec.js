@@ -906,3 +906,47 @@ test('Undo still works after the phone sets its clock back', async ({ page }) =>
   await press(page, 'Undo last');
   await expect(msg(page)).toContainText('Undid RED STICKER');
 });
+
+/** Types the URL of a second pretend sheet, and returns that sheet. */
+async function typeOtherUrl(page) {
+  const other = fakeScript({ tabs: fullBooth() });
+  await page.context().route('https://other.test/exec', route => route.fulfill({
+    body: other.post(route.request().postData()), headers: { 'Access-Control-Allow-Origin': '*' },
+  }));
+  await press(page, 'PULL FROM SHEET');
+  await press(page, 'Change URL or key');
+  await page.getByLabel('Script URL').fill('https://other.test/exec');
+  await press(page, 'Show booths');
+  return other;
+}
+
+test('another URL while a sale is waiting: warns first, and going back keeps the old sheet', async ({ page }) => {
+  await pull(page);
+  await sell(page, 'RED STICKER');
+  const other = await typeOtherUrl(page);
+  await expect(page.getByRole('dialog')).toContainText('Still waiting to be sent: 1 sale.');
+  await press(page, 'Back');
+  await expect(page.getByLabel('Script URL')).toHaveValue('https://other.test/exec');
+  await press(page, 'Cancel');
+  await updateButton(page).click();
+  await expect(msg(page)).toContainText('Done');
+  expect([script.sales().length, other.sales().length]).toEqual([1, 0]);
+});
+
+test('another URL while a sale is waiting: can still be used, such as after a new deployment', async ({ page }) => {
+  await pull(page);
+  await sell(page, 'RED STICKER');
+  const other = await typeOtherUrl(page);
+  await press(page, 'Use the new URL');
+  await expect(page.getByRole('alert')).toContainText('Press UPDATE SHEET first');
+  await press(page, 'Cancel');
+  await updateButton(page).click();
+  await expect(msg(page)).toContainText('Done');
+  expect([script.sales().length, other.sales().length]).toEqual([0, 1]);
+});
+
+test('another URL with nothing waiting: no warning', async ({ page }) => {
+  await pull(page);
+  await typeOtherUrl(page);
+  await expect(page.getByLabel('Booth')).toBeVisible();
+});
