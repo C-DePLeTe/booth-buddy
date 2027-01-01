@@ -6,6 +6,8 @@
 
 const HEADER_ROW = 3; // of the setup tab and the sales tab
 const SALES_COLUMNS = ['SALE ID', 'DATE', 'TIME', 'CODE', 'ITEM', 'QTY', 'TYPE', 'PRICE', 'TOTAL', 'PAYMENT', 'BUYER / NOTE', 'STATUS'];
+const LOG_TAB = 'STOCK LOG';
+const LOG_HEADERS = ['TIME', 'CODE', 'ITEM', 'OLD', 'NEW', 'CHANGE ID'];
 
 function doPost(e) {
   let answer;
@@ -26,7 +28,7 @@ function handle(request) {
   switch (request.action) {
     case 'booths': return { done: true, booths: boothTabs() };
     case 'pull': return { done: true, ...pull(request.booth) };
-    case 'send': return send(request.booth, request.changes);
+    case 'send': return send(request);
     default: return { done: false, error: 'Unknown action.' };
   }
 }
@@ -35,12 +37,18 @@ function handle(request) {
  * Makes each change, and answers for each one whether it is done. Doing the same change twice is safe:
  * the phone sends everything again when it got no answer.
  */
-function send(setupTab, changes) {
+function send({ booth: setupTab, changes, phone, number }) {
   // One request at a time, so two sends can't both think a sale is new.
   const lock = LockService.getScriptLock();
   lock.waitLock(20000);
   try {
-    const { booth } = readSetup(setupTab, codeClaimer());
+    // A request the phone gave up on can still arrive, even after a newer one. Doing it then could bring back an undone sale.
+    const properties = PropertiesService.getScriptProperties();
+    const newest = Number(properties.getProperty(`LAST SEND ${phone}`) ?? 0);
+    if (!(number > newest)) return { done: false, error: 'A newer request came first.' };
+    properties.setProperty(`LAST SEND ${phone}`, String(number));
+
+    const { booth, promos } = readSetup(setupTab, codeClaimer());
     const readSales = () => readUsed(booth.salesTab, rowsOf(setupTab, booth.salesTab));
     readSales(); // a row it can't read stops here, before anything is written
     let sales = openSales(booth.salesTab);
@@ -48,6 +56,7 @@ function send(setupTab, changes) {
       // A sale that is already there may be a retry that carries newer prizes.
       sale: ({ sale }) => sales.has(sale.id) ? sales.setPrizes(sale) : sales.add(sale, sale.rows.concat(sale.prizes)),
       prizes: ({ sale }) => sales.setPrizes(sale),
+      stock: change => setStock(setupTab, booth, promos.map(promo => promo.code), change),
       undo: ({ sale }) => sales.undo(sale.id),
     };
     const results = changes.map(change => {
@@ -57,7 +66,7 @@ function send(setupTab, changes) {
         return { done: true };
       } catch (err) {
         sales = openSales(booth.salesTab); // what is remembered of the tab may be wrong now
-        return { done: false, error: err.message };
+        return { done: false, error: err.message, sheetHas: err.sheetHas, written: err.written };
       }
     });
     return { done: true, results, used: readSales() };
@@ -80,11 +89,13 @@ function pull(setupTab) {
 
   const { booth, bundles, promos } = readSetup(setupTab, claim);
   const promoCodes = promos.map(promo => promo.code);
+  const { items, kuji } = readStock(booth, booth.stockTab ? rowsOf(setupTab, booth.stockTab) : [], promoCodes, claim, skipped);
   return {
     booth,
     bundles,
     promos,
-    ...readStock(booth, booth.stockTab ? rowsOf(setupTab, booth.stockTab) : [], promoCodes, claim, skipped),
+    items,
+    kuji,
     fanService: booth.fanServiceTab
       ? readFanService(booth.fanServiceTab, rowsOf(setupTab, booth.fanServiceTab), promoCodes, claim, skipped)
       : null,
@@ -154,6 +165,7 @@ function readSetup(tab, claim) {
 function readStock({ stockTab: tab, kujiCode }, rows, promoCodes, claim, skipped) {
   const items = [];
   const prizes = [];
+  const stockCells = {}; // code: [row, column], counted from 1
   let pullItem;
   let group = '';
   let block;
@@ -192,11 +204,12 @@ function readStock({ stockTab: tab, kujiCode }, rows, promoCodes, claim, skipped
       return;
     }
     item.stock = row.number('STOCK');
+    stockCells[item.code] = [i + 1, block.col('STOCK') + 1];
     (kujiCode && item.code.startsWith(`${kujiCode}-`) ? prizes : items).push(item);
   });
 
   if (kujiCode && !pullItem) throw new Error(`${tab} has no ${kujiCode}-PULL row.`);
-  return { items, kuji: kujiCode ? { pull: pullItem, prizes } : null };
+  return { items, kuji: kujiCode ? { pull: pullItem, prizes } : null, stockCells };
 }
 
 /** Reads the films table and the services below it. */
@@ -241,7 +254,7 @@ function readUsed(tab, rows) {
     if (code === '') return; // something not on the list, or a tip
     if (row.check(['', 'UNDONE'].includes(row.get('STATUS')), 'STATUS', 'must be blank or UNDONE.') === 'UNDONE') return;
     const type = row.oneOf('TYPE', ['SALE', 'SET', 'FREE', 'PRIZE', 'PROMO', 'OTHER']);
-    used[code] ??= {};
+    used[code] = used[code] ?? {};
     used[code][type] = (used[code][type] ?? 0) + row.number('QTY');
   });
   return used;
@@ -370,6 +383,58 @@ function openSales(tab) {
 function makeRoom(sheet, lastRow) {
   const max = sheet.getMaxRows();
   if (lastRow > max) sheet.insertRowsAfter(max, lastRow - max);
+}
+
+/** Changes one starting stock cell and notes it in the log. A change ID that is in the log is done. */
+function setStock(setupTab, booth, promoCodes, change) {
+  const spreadsheet = SpreadsheetApp.getActiveSpreadsheet();
+  const log = spreadsheet.getSheetByName(LOG_TAB);
+  const logged = log && log.getLastRow() > 0 ? readTab(LOG_TAB) : [LOG_HEADERS];
+  const col = columnFinder(logged[0], LOG_TAB);
+  LOG_HEADERS.forEach(col); // a missing header stops here, before the cell is changed
+  if (logged.slice(1).some(cells => String(cells[col('CHANGE ID')]) === change.id)) return;
+
+  const stock = readStock(booth, rowsOf(setupTab, booth.stockTab), promoCodes, codeClaimer(), []);
+  const [row, column] = stock.stockCells[change.code] ?? [];
+  if (!row) throw new Error(`${change.code} is not in ${booth.stockTab} anymore.`);
+  const cell = spreadsheet.getSheetByName(booth.stockTab).getRange(row, column);
+  const sheetHas = cell.getValue();
+  if (cell.getFormula() || typeof sheetHas !== 'number') {
+    throw new Error(`${booth.stockTab} row ${row}: STOCK is not a typed number.`);
+  }
+  // If the number is already the new one, an earlier try stopped before it reached the log.
+  if (sheetHas !== change.new && sheetHas !== change.old) {
+    throw Object.assign(new Error(`The sheet says ${sheetHas}, not ${change.old}.`), { sheetHas });
+  }
+  try {
+    cell.setValue(change.new);
+    SpreadsheetApp.flush(); // the log must not say done before the cell is written
+    logStock(log, logged[0], change);
+    SpreadsheetApp.flush();
+  } catch (err) {
+    throw Object.assign(new Error(err.message), { written: true }); // the cell may have the new number by now
+  }
+}
+
+/** Adds a row to the log, and makes the log if there is none. */
+function logStock(log, headers, change) {
+  const spreadsheet = SpreadsheetApp.getActiveSpreadsheet();
+  log = log ?? spreadsheet.insertSheet(LOG_TAB, spreadsheet.getSheets().length);
+  if (log.getLastRow() === 0) log.getRange(1, 1, 1, LOG_HEADERS.length).setValues([LOG_HEADERS]);
+  const entry = {
+    'TIME': [dateNumber(change.date) + timeNumber(change.time), 'mmm d, h:mm am/pm'],
+    'CODE': [text(change.code), 'General'],
+    'ITEM': [text(change.item), 'General'],
+    'OLD': [change.old, '0'],
+    'NEW': [change.new, '0'],
+    'CHANGE ID': [text(change.id), 'General'],
+  };
+  const columns = headers.map(header => entry[header] ?? ['', 'General']);
+  const next = log.getLastRow() + 1;
+  makeRoom(log, next);
+  log.getRange(next, 1, 1, columns.length)
+    .setValues([columns.map(([value]) => value)])
+    .setNumberFormats([columns.map(([, format]) => format)]);
 }
 
 /** A leading ' makes Sheets keep the rest as plain text, even if it starts with =. */
