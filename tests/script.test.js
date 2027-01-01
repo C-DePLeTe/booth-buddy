@@ -320,3 +320,38 @@ test('names a missing tab, a missing header and a missing pull row', () => {
   assert.match(broken(tabs => { tabs['FAKE FAN SERVICE'][5][1] = ''; }), /Column SERVICE is missing from FAKE FAN SERVICE/);
   assert.match(broken(tabs => { tabs['FAKE STOCK'].splice(tabs['FAKE STOCK'].findIndex(cells => cells[3] === 'ZK-PULL'), 1); }), /FAKE STOCK has no ZK-PULL row/);
 });
+
+const undo = (id = sale.id) => ({ kind: 'undo', sale: { ...sale, id, prizes: [] } });
+
+test('undo marks every row of that sale UNDONE, deletes none, and leaves other sales alone', () => {
+  const script = fakeScript();
+  send(script, [sold({ id: 'a' }), sold({ id: 'b' })]);
+  assert.deepEqual(send(script, [undo('a')]), { done: true, results: [DONE], used: { 'X-1': { SALE: 2 } } });
+  const undone = row => [...row.slice(0, 11), 'UNDONE'];
+  assert.deepEqual(script.sales(), [...saleRows(4, 'a').map(undone), ...saleRows(6, 'b')]);
+});
+
+test('undo twice changes nothing the second time, and an undone sale is not added again', () => {
+  const script = fakeScript();
+  send(script, [sold(), undo()]);
+  const after = script.sales();
+  script.failWrite('TEST SALES'); // so any write at all would fail the change
+  assert.deepEqual(send(script, [undo(), sold()]).results, [DONE, DONE]);
+  assert.deepEqual(script.sales(), after);
+});
+
+test('undo of a sale that never arrived is done, and writes nothing', () => {
+  const script = fakeScript();
+  assert.deepEqual(send(script, [undo('never')]).results, [DONE]);
+  assert.equal(script.sales().length, 0);
+});
+
+test('an undo that fails is not remembered as done, and a retry marks it', () => {
+  const script = fakeScript();
+  send(script, [sold()]);
+  script.failWrite('TEST SALES', { late: true });
+  assert.equal(send(script, [undo()]).results[0].done, false);
+  assert.deepEqual(send(script, [undo()]).results, [DONE]);
+  assert.deepEqual(script.sales().map(row => row[11]), ['UNDONE', 'UNDONE']);
+});
+

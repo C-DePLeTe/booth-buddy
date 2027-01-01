@@ -145,6 +145,7 @@ function fakeSheet(name, cells, maxRows, book) {
           });
           return range;
         },
+        setValue: value => range.setValues([[value]]),
         setNumberFormats: () => range,
       };
       return range;

@@ -48,6 +48,7 @@ function send(setupTab, changes) {
       sale: ({ sale }) => {
         if (!sales.has(sale.id)) sales.add(sale, sale.rows.concat(sale.prizes));
       },
+      undo: ({ sale }) => sales.undo(sale.id),
     };
     const results = changes.map(change => {
       try {
@@ -290,7 +291,7 @@ function codeClaimer() {
   };
 }
 
-/** The sales tab, ready to be written to. Rows are never deleted. */
+/** The sales tab, ready to be written to. Rows are only ever added or marked UNDONE, never deleted. */
 function openSales(tab) {
   const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(tab);
   const rows = readTab(tab);
@@ -302,6 +303,10 @@ function openSales(tab) {
   const rowsWith = id => rows
     .map((cells, i) => i + 1)
     .filter(n => n > HEADER_ROW && String(rows[n - 1][col['SALE ID']]) === id);
+  const markUndone = numbers => numbers.forEach(n => {
+    sheet.getRange(n, col['STATUS'] + 1).setValue('UNDONE');
+    rows[n - 1][col['STATUS']] = 'UNDONE';
+  });
 
   /** Writes all rows at once, so a sale can't be half written. */
   const add = (sale, items) => {
@@ -340,7 +345,12 @@ function openSales(tab) {
     });
   };
 
-  return { has: id => rowsWith(id).length > 0, add };
+  return {
+    has: id => rowsWith(id).length > 0,
+    add,
+    /** Already undone, or never there: either way the sale doesn't count, so there is nothing left to do. */
+    undo: id => markUndone(rowsWith(id).filter(n => rows[n - 1][col['STATUS']] !== 'UNDONE')),
+  };
 }
 
 /** Sheets refuses to write below the last row of the grid, so rows are added first. */
