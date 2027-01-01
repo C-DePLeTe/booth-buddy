@@ -104,12 +104,14 @@ export function countLeft(data, { sales = [], edits = [], cartRows = [] } = {}) 
     tally[code] ??= {};
     tally[code][type] = (tally[code][type] ?? 0) + qty;
   };
-  const addRows = rows => rows.forEach(row => add(row.code, row.type, row.qty));
+  const addRows = (rows, sign = 1) => rows.forEach(row => add(row.code, row.type, sign * row.qty));
   for (const [code, types] of Object.entries(data.used)) {
     for (const [type, qty] of Object.entries(types)) add(code, type, qty);
   }
   for (const sale of sales) {
     if (!sale.sent && !sale.undone) addRows([...sale.rows, ...sale.prizes]);
+    // The sheet still counts it, so give back what it holds until the undo arrives.
+    if (sale.sent && sale.undone && !sale.undoSent) addRows([...sale.rows, ...sale.sentPrizes], -1);
   }
   addRows(cartRows);
   const count = (code, types = Object.keys(tally[code] ?? {})) =>
@@ -181,15 +183,27 @@ export function dayTotals(sales, date) {
   return { cash, gcash, all: cash + gcash };
 }
 
+function changeKind(sale) {
+  if (!sale.sent && !sale.undone) return 'sale';
+  // One that was tried may be in the sheet even though no answer came back.
+  if (sale.undone && !sale.undoSent && (sale.sent || sale.tried)) return 'undo';
+  return null;
+}
+
 /** What UPDATE SHEET has to send, oldest first. */
 export function changesToSend(sales) {
-  return sales.filter(sale => !sale.sent && !sale.undone).map(sale => ({ kind: 'sale', sale }));
+  return sales.map(sale => ({ kind: changeKind(sale), sale })).filter(change => change.kind);
 }
 
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
 /** What is waiting, for the UPDATE SHEET button. '' if nothing is. */
 export function dueText(sales) {
-  const added = changesToSend(sales).length;
+  const changes = changesToSend(sales);
+  const count = kind => changes.filter(change => change.kind === kind).length;
+  const added = count('sale');
+  const undone = count('undo');
+  if (added && undone) return `+${added}, −${undone} sales`;
+  if (undone) return `−${plural(undone, 'sale')}`;
   return added ? plural(added, 'sale') : '';
 }

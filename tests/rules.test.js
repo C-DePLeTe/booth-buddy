@@ -209,3 +209,35 @@ test('new sales wait to be sent, oldest first', () => {
   assert.equal(dueText([first], []), '1 sale');
   assert.equal(dueText([saved([], { sent: true })], []), '');
 });
+
+// ---- undo
+
+test('undoing a sale the sheet already has gives its stock and prizes back', () => {
+  const data = booth();
+  data.used = { 'ZK-PULL': { SALE: 2 }, 'ZK-B1': { PRIZE: 2 } };
+  const sale = extra => saved([row('ZK-PULL', 2)],
+    { prizes: [prize('ZK-B1', 2)], sent: true, sentPrizes: [prize('ZK-B1', 2)], undone: true, ...extra });
+  const left = extra => countLeft(data, { sales: [sale(extra)] }).left;
+  assert.equal(left()['ZK-PULL'], 5);
+  assert.equal(left()['ZK-B1'], 4);
+  assert.equal(left({ undoSent: true })['ZK-PULL'], 3); // the sheet's numbers are up to date again
+  // Never sent, so there is nothing to give back.
+  assert.equal(left({ sent: false, sentPrizes: [], tried: true })['ZK-PULL'], 3);
+  // Gives back what the sheet holds, not a later pick.
+  assert.equal(left({ prizes: [prize('ZK-A1', 2)] })['ZK-A1'], 1);
+});
+
+test('an undo is sent if the sale is, or may be, in the sheet', () => {
+  const sent = saved([], { id: 'sent', sent: true, undone: true });
+  const tried = saved([], { id: 'tried', tried: true, undone: true });
+  const never = saved([], { id: 'never', undone: true });
+  const done = saved([], { id: 'done', sent: true, undone: true, undoSent: true });
+  const fresh = saved([], { id: 'new' });
+  assert.deepEqual(changesToSend([sent, never, fresh, tried, done], []), [
+    { kind: 'undo', sale: sent }, { kind: 'sale', sale: fresh }, { kind: 'undo', sale: tried },
+  ]);
+  assert.equal(dueText([sent, fresh, tried], []), '+1, −2 sales');
+  assert.equal(dueText([sent], []), '−1 sale');
+  assert.equal(dueText([sent, tried], []), '−2 sales');
+  assert.equal(dueText([never, done], []), '');
+});
