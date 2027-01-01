@@ -57,9 +57,10 @@ test('lists only the tabs ending in SETUP', () => {
 test('pull reads the three tables of the setup tab, and writes nothing', () => {
   const tabs = fakeBooth();
   const script = fakeScript({ tabs });
-  assert.deepEqual(pull(script), {
+  const { done, booth, bundles, promos } = pull(script);
+  assert.deepEqual({ done, booth, bundles, promos }, {
     done: true,
-    booth: { name: 'FAKE CON', stockTab: 'FAKE STOCK', salesTab: 'TEST SALES', fanServiceTab: '', kujiCode: 'ZK' },
+    booth: { name: 'FAKE CON', stockTab: 'FAKE STOCK', salesTab: 'TEST SALES', fanServiceTab: 'FAKE FAN SERVICE', kujiCode: 'ZK' },
     bundles: [
       { code: 'Z1-P1', name: 'RED PRINT BUNDLE', price: 300 },
       { code: 'Z2-P1', name: 'BLUE PRINT BUNDLE', price: 250 },
@@ -67,6 +68,8 @@ test('pull reads the three tables of the setup tab, and writes nothing', () => {
     promos: [
       { code: 'ZC-PROMO', name: '3 CARDS FOR 100', startsWith: ['CARD A', 'CARD C'], count: 3, price: 100, mix: 'ANY', writtenAs: 'PROMO' },
       { code: 'ZB-A1', name: 'BOTH BOOKS', startsWith: ['BOOK'], count: 2, price: 450, mix: 'ONE OF EACH', writtenAs: 'SET' },
+      { code: 'ZK-FREE', name: 'BUY 2 PULLS GET 1', startsWith: ['RAFFLE PULL'], count: 3, price: 200, mix: 'ANY', writtenAs: 'PROMO' },
+      { code: 'ZF-03', name: 'BUY 2 PHOTOS GET 1', startsWith: ['PHOTO ONLY'], count: 3, price: 400, mix: 'ANY', writtenAs: 'FREE' },
     ],
   });
   assert.deepEqual(tabs, fakeBooth());
@@ -121,4 +124,137 @@ test('refuses a booth that is not a setup tab, and an unknown action', () => {
   assert.match(pull(script, 'TEST SALES').error, /no booth tab called TEST SALES/);
   assert.match(post(script, { key: 'right-key', sale }).error, /Unknown action/);
   assert.equal(script.sales().length, 0);
+});
+
+test('pull reads the stock tab: no summary, no promo rows, and each item under its own group', () => {
+  const { items } = pull(fakeScript());
+  assert.deepEqual(items, [
+    { code: 'Z1-P1-01', name: 'BIG PRINT', price: 250, group: 'RED', block: 'PRINTS', set: 'FIRST SET', stock: 20 },
+    { code: 'Z1-P1-02', name: 'SMALL PRINT', price: 150, group: 'RED', block: 'PRINTS', set: 'FIRST SET', stock: 10 },
+    { code: 'Z1-M1-01', name: 'BIG PRINT', price: 200, group: 'RED', block: 'GOODS', set: 'SECOND SET', stock: 5 },
+    { code: 'Z1-M1-02', name: 'STICKER', price: 0, group: 'RED', block: 'GOODS', set: 'SECOND SET', stock: 8 },
+    { code: 'Z2-P1-01', name: 'BIG PRINT', price: 250, group: 'BLUE', block: 'PRINTS', set: 'THIRD SET', stock: 0 },
+    { code: 'Z2-M1-01', name: 'PIN', price: 100, group: 'BLUE', block: 'PRINTS', set: 'THIRD SET', stock: 7 },
+  ]);
+});
+
+test('a name without a code is skipped and reported, and nothing else is', () => {
+  const tabs = fakeBooth();
+  tabs['FAKE FAN SERVICE'][7][0] = '';
+  const row = tabs['FAKE STOCK'].findIndex(cells => cells[4] === 'PAPER BAG') + 1;
+  const answer = pull(fakeScript({ tabs }));
+  assert.equal(answer.done, true);
+  assert.deepEqual(answer.skipped, [`FAKE STOCK row ${row}: PAPER BAG`, 'FAKE FAN SERVICE row 8: FIVE PHOTOS']);
+});
+
+test('pull reads the kuji: prizes apart from the pull, which has no stock number', () => {
+  const where = { group: 'RAFFLE', block: 'RAFFLE', set: 'FIRST DRAW' };
+  assert.deepEqual(pull(fakeScript()).kuji, {
+    pull: { code: 'ZK-PULL', name: 'RAFFLE PULL', price: 100, ...where },
+    prizes: [
+      { code: 'ZK-A1', name: 'A: BIG PRIZE', price: 800, ...where, stock: 1 },
+      { code: 'ZK-B1', name: 'B: SMALL PRIZE', price: 0, ...where, stock: 4 },
+    ],
+  });
+});
+
+test('pull reads films and services, with the free one, because it uses a film too', () => {
+  assert.deepEqual(pull(fakeScript()).fanService, {
+    films: { total: 25, wasted: 2 },
+    services: [
+      { code: 'ZF-01', name: 'PHOTO ONLY', price: 200, filmsEach: 1 },
+      { code: 'ZF-02', name: 'FIVE PHOTOS', price: 900, filmsEach: 5 },
+      { code: 'ZF-03', name: 'FREE PHOTO', price: 0, filmsEach: 1 },
+    ],
+  });
+});
+
+test('a booth without fan service or kuji', () => {
+  const tabs = fakeBooth();
+  tabs[SETUP][6][1] = '';
+  tabs[SETUP][7][1] = '';
+  tabs['FAKE STOCK'].splice(tabs['FAKE STOCK'].findIndex(cells => cells[0] === 'ZK'));
+  const answer = pull(fakeScript({ tabs }));
+  assert.equal(answer.done, true);
+  assert.equal(answer.fanService, null);
+  assert.equal(answer.kuji, null);
+});
+
+// [sale ID, code, qty, type, status]
+const salesRow = ([id, code, qty, type, status = '']) => [id, 46037, 0.5, code, 'NAME', qty, type, 50, 50, 'CASH', '', status];
+
+test('pull counts what is used by code and type, leaving out UNDONE', () => {
+  const sales = [
+    ['1', 'Z1-P1-01', 2, 'SALE'], ['1', 'Z1-P1-01 ', 1, 'FREE'], ['2', 'Z1-P1-01', 3, 'SALE'],
+    ['3', 'Z1-P1-01', 9, 'SALE', 'UNDONE'], ['4', 'Z1-P1', 1, 'SET'], ['5', '', 1, 'OTHER'],
+  ].map(salesRow);
+  assert.deepEqual(pull(fakeScript({ sales })).used, { 'Z1-P1-01': { SALE: 5, FREE: 1 }, 'Z1-P1': { SET: 1 } });
+  assert.deepEqual(pull(fakeScript()).used, {});
+});
+
+test('a sales row it cannot read: names the row', () => {
+  const mistakes = [
+    [['1', 'Z1-P1-01', 'two', 'SALE'], /TEST SALES row 4: QTY/],
+    [['1', 'Z1-P1-01', 1, 'SOLD'], /TEST SALES row 4: TYPE/],
+    [['1', 'Z1-P1-01', 1, 'SALE', 'undone'], /TEST SALES row 4: STATUS/],
+  ];
+  for (const [row, expected] of mistakes) {
+    const answer = pull(fakeScript({ sales: [salesRow(row)] }));
+    assert.deepEqual(Object.keys(answer), ['done', 'error']);
+    assert.match(answer.error, expected);
+  }
+});
+
+test('a stock or fan service cell it cannot read: names the tab and row, and returns nothing else', () => {
+  const [STOCK, FAN] = ['FAKE STOCK', 'FAKE FAN SERVICE'];
+  // [tab, text that finds the row, column, what is typed there, what the error must say after the row]
+  const mistakes = [
+    [STOCK, 'Z1-P1-02', 6, '', 'PRICES is not a number.'],
+    [STOCK, 'Z1-P1-02', 8, '', 'STOCK is not a number.'],
+    [STOCK, 'Z1-P1-02', 5, '', 'ITEMS is empty.'],
+    [STOCK, 'ZK-B1', 8, '', 'STOCK is not a number.'],
+    [STOCK, 'ZK-PULL', 6, '', 'PRICES is not a number.'],
+    [FAN, 'ZF-02', 3, '', 'PRICE is not a number.'],
+    [FAN, 'ZF-02', 5, '', 'FILMS EACH is not a number.'],
+    [FAN, 'FIRST ORDER', 6, '', 'WASTED is not a number.'],
+  ];
+  for (const [tab, find, col, typed, problem] of mistakes) {
+    const tabs = fakeBooth();
+    const row = tabs[tab].findIndex(cells => cells.includes(find));
+    tabs[tab][row][col - 1] = typed;
+    assert.deepEqual(pull(fakeScript({ tabs })), { done: false, error: `${tab} row ${row + 1}: ${problem}` });
+  }
+});
+
+test('a code used twice: names both rows, across tabs too', () => {
+  const [STOCK, FAN] = ['FAKE STOCK', 'FAKE FAN SERVICE'];
+  const rowOf = (tab, code) => fakeBooth()[tab].findIndex(cells => cells.includes(code));
+  const cases = [
+    [STOCK, rowOf(STOCK, 'Z2-M1-01'), 3, 'CODE', 'Z1-P1-01', `${STOCK} row ${rowOf(STOCK, 'Z1-P1-01') + 1}`],
+    [STOCK, rowOf(STOCK, 'Z2-M1-01'), 3, 'CODE', 'Z1-P1', `${SETUP} row 4`],
+    [FAN, rowOf(FAN, 'ZF-02'), 0, 'CODE', 'Z1-P1-01', `${STOCK} row ${rowOf(STOCK, 'Z1-P1-01') + 1}`],
+    [SETUP, 4, 3, 'BLOCK', 'Z1-P1', `${SETUP} row 4`],
+    [SETUP, 4, 13, 'CODE', 'ZC-PROMO', `${SETUP} row 4`],
+  ];
+  for (const [tab, row, col, header, code, first] of cases) {
+    const tabs = fakeBooth();
+    tabs[tab][row][col] = code;
+    assert.deepEqual(pull(fakeScript({ tabs })),
+      { done: false, error: `${tab} row ${row + 1}: ${header} ${code} is already used in ${first}.` });
+  }
+});
+
+test('names a missing tab, a missing header and a missing pull row', () => {
+  const broken = change => {
+    const tabs = fakeBooth();
+    change(tabs);
+    return pull(fakeScript({ tabs })).error;
+  };
+  assert.match(broken(tabs => { tabs[SETUP][4][1] = 'GONE'; }), /FAKE CON SETUP names a tab called "GONE"/);
+  assert.match(broken(tabs => { tabs[SETUP][5][1] = ''; }), /FAKE CON SETUP names a tab called ""/);
+  const header = fakeBooth()['FAKE STOCK'].findLastIndex(cells => cells.includes('ITEMS'));
+  assert.match(broken(tabs => { tabs['FAKE STOCK'][header][3] = ''; }), new RegExp(`Column CODE is missing from FAKE STOCK row ${header + 1}`));
+  assert.match(broken(tabs => { tabs['FAKE STOCK'][header][4] = 'ITEM'; }), new RegExp(`Column ITEMS is missing from FAKE STOCK row ${header + 1}`));
+  assert.match(broken(tabs => { tabs['FAKE FAN SERVICE'][5][1] = ''; }), /Column SERVICE is missing from FAKE FAN SERVICE/);
+  assert.match(broken(tabs => { tabs['FAKE STOCK'].splice(tabs['FAKE STOCK'].findIndex(cells => cells[3] === 'ZK-PULL'), 1); }), /FAKE STOCK has no ZK-PULL row/);
 });

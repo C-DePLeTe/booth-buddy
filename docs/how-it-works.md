@@ -1,6 +1,6 @@
 # How it works
 
-So far the page can send one fake sale to the sheet (Milestone 1). The script can also list the booths and read a booth's setup tab, but the page doesn't use that yet.
+So far the page can send one fake sale to the sheet (Milestone 1). The script can also list the booths and read everything about one (Milestone 2), but the page doesn't use that yet.
 
 ## Files
 
@@ -18,8 +18,21 @@ Every request carries the key and an `action`. A wrong key gets nothing back.
 | Action | Answer |
 | --- | --- |
 | `booths` | The names of all tabs ending in ` SETUP` |
-| `pull` | One booth's settings, bundles and promos. If a cell can't be read, only an error naming the tab and row. Writes nothing |
+| `pull` | Everything about one booth (below). If a cell can't be read, only an error naming the tab and row. Writes nothing |
 | `send` | Adds one sale |
+
+## What a pull brings back
+
+| Part | What it holds |
+| --- | --- |
+| `booth`, `bundles`, `promos` | The three tables of the setup tab |
+| `items` | Every item to sell, with its starting stock. Promo rows are left out |
+| `kuji` | The pull and the prizes, or nothing if the booth has no kuji |
+| `fanService` | Films in total and films wasted, and the services. The free one is included because it uses a film |
+| `used` | How many of each code and type are in the sales tab, leaving out UNDONE |
+| `skipped` | Rows with a name but no code, so the page can mention them |
+
+The script doesn't work out what is left. It sends the counts, and the page will do the math, because the page also knows about sales that aren't sent yet.
 
 ## One sale, from the tap to the sheet
 

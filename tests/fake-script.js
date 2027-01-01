@@ -4,7 +4,16 @@ import vm from 'node:vm';
 
 const HEADERS = ['SALE ID', 'DATE', 'TIME', 'CODE', 'ITEM', 'QTY', 'TYPE', 'PRICE', 'TOTAL', 'PAYMENT', 'BUYER / NOTE', 'STATUS', '', 'DAY', 'TOTAL'];
 
-// A made-up booth, laid out like the real setup tab: three tables side by side, headers in row 3.
+// The two rows that open every block in the stock tab. The second STOCK is a formula in the real sheet.
+const block = (code, name, set, label) => [
+  ['', code, name, '', set, '', '', 'SPECIFICATIONS', '', 'PRINTS'],
+  ['', '', label, 'CODE', 'ITEMS', 'PRICES', '', 'STOCK', '', 'STOCK', 'REMAINING'],
+];
+const item = (code, name, price, stock) => ['', '', '', code, name, price, '', stock, '', 999, 999];
+const TOTALS = ['', '', '', '', '', '', '', '', '', 999, 999];
+
+// A made-up booth, laid out like the real tabs.
+// Setup: three tables side by side, headers in row 3. Stock: a summary, then blocks under group names.
 // Stray spaces are on purpose, the real sheet has them too.
 export const fakeBooth = () => ({
   'FAKE CON SETUP': [
@@ -16,11 +25,60 @@ export const fakeBooth = () => ({
       '3 CARDS FOR 100', 'CARD A, CARD C', 3, 100, 'ANY', 'ZC-PROMO', 'PROMO'],
     ['STOCK TAB', 'FAKE STOCK', '', 'Z2-P1', 'BLUE PRINT BUNDLE', 250, 'ALL', '',
       'BOTH BOOKS', 'BOOK,', 2, 450, 'ONE OF EACH', 'ZB-A1', 'SET'],
-    ['SALES TAB', 'TEST SALES', '', '', '', '', '', '', '', '', '', '', '', '', ''],
-    ['FAN SERVICE TAB', '', '', '', '', '', '', '', '', '', '', '', '', '', ''],
+    ['SALES TAB', 'TEST SALES', '', '', '', '', '', '',
+      'BUY 2 PULLS GET 1', 'RAFFLE PULL', 3, 200, 'ANY', 'ZK-FREE', 'PROMO'],
+    ['FAN SERVICE TAB', 'FAKE FAN SERVICE', '', '', '', '', '', '',
+      'BUY 2 PHOTOS GET 1', 'PHOTO ONLY', 3, 400, 'ANY', 'ZF-03', 'FREE'],
     ['KUJI CODE', 'ZK', '', '', '', '', '', '', '', '', '', '', '', '', ''],
   ],
-  'FAKE STOCK': [['']],
+  'FAKE STOCK': [
+    ['TOTAL', 'FAKE', 'SUMMARY'],
+    ['', 'ALL', 'TOTALS', '', 'PER SET', '', '', 'SPECIFICATIONS', '', 'PRINTS'],
+    ['', 'CHARACTER', 'GROUP', '', 'SET', 'CODE', '', 'STOCK', '', 'STOCK', 'REMAINING'],
+    ['', 'RED', 'PRINTS', '', 'FIRST SET', 'P1', '', 30, '', 30, 30],
+    [],
+    ['Z1', 'A SHOW', 'RED', '', 'DEFAULT'],
+    ...block('P1', 'PRINTS', 'FIRST SET ', 'COSPLAY PRINTS'),
+    item('Z1-P1-01', 'BIG PRINT', 250, 20),
+    item('Z1-P1-02', 'SMALL PRINT ', 150, 10),
+    TOTALS,
+    ...block('M1', 'GOODS', 'SECOND SET', 'COSPLAY PRINTS'),
+    item('Z1-M1-01', 'BIG PRINT', 200, 5),
+    item('Z1-M1-02', 'STICKER', 0, 8),
+    item('', 'PAPER BAG', 0, 10),
+    TOTALS,
+    [],
+    ['Z2', 'A SHOW', 'BLUE', '', 'DEFAULT'],
+    ...block('P1', 'PRINTS', 'THIRD SET', 'COSPLAY PRINTS'),
+    item('Z2-P1-01', 'BIG PRINT', 250, 0),
+    item('Z2-M1-01', 'PIN', 100, 7),
+    TOTALS,
+    [],
+    ['ZC', 'MINE', 'CARDS ONLY PROMO', '', 'DEFAULT'],
+    ...block('ZC', 'PROMO', '3 CARDS', 'PROMO'),
+    item('ZC-PROMO', 'PROMO: 3 CARDS FOR 100', -50, ''),
+    TOTALS,
+    [],
+    ['ZK', 'MINE', 'RAFFLE', '', 'DEFAULT'],
+    ...block('ZK', 'RAFFLE', 'FIRST DRAW', 'PRIZES'),
+    item('ZK-A1', 'A: BIG PRIZE', 800, 1),
+    item('ZK-B1', 'B: SMALL PRIZE', 0, 4),
+    item('ZK-PULL', 'RAFFLE PULL', 100, ''),
+    item('ZK-FREE', 'FREE PULL', -100, ''),
+    TOTALS,
+  ],
+  'FAKE FAN SERVICE': [
+    ['FAKE CON'],
+    ['', 'FILMS', '', '', '', '', '', 'FILM ORDERS'],
+    ['', 'LEFTOVER', 'BOUGHT', 'TOTAL', 'USED', 'WASTED', '', 'ORDER', 'FILMS BOUGHT'],
+    ['', 5, 20, 25, 3, 2, '', 'FIRST ORDER', 20],
+    ['', 'FAN SERVICES'],
+    ['CODE', 'SERVICE', 'PRICE', 'AVAILED', 'FILMS EACH'],
+    ['ZF-01', 'PHOTO ONLY', 200, 0, 1],
+    ['ZF-02', 'FIVE PHOTOS ', 900, 0, 5],
+    ['ZF-03', 'FREE PHOTO', 0, 0, 1],
+    ['', 'TOTAL', '', 0, ''],
+  ],
 });
 
 function fakeSheet(name, cells) {
@@ -47,8 +105,8 @@ function fakeSheet(name, cells) {
   return sheet;
 }
 
-export function fakeScript({ key = 'right-key', headers = HEADERS, tabs = fakeBooth() } = {}) {
-  const cells = [['TITLE'], [], [...headers]];
+export function fakeScript({ key = 'right-key', headers = HEADERS, tabs = fakeBooth(), sales = [] } = {}) {
+  const cells = [['TITLE'], [], [...headers], ...sales];
   const sheets = Object.entries({ ...tabs, 'TEST SALES': cells }).map(([name, c]) => fakeSheet(name, c));
   const spreadsheet = {
     getSheets: () => sheets,
