@@ -13,8 +13,9 @@ const sale = {
 const post = (script, body) => JSON.parse(script.post(JSON.stringify(body)));
 const SETUP = 'FAKE CON SETUP';
 const pull = (script, booth = SETUP) => post(script, { key: 'right-key', action: 'pull', booth });
-const send = (script, changes, { key = 'right-key', booth = SETUP } = {}) =>
-  post(script, { key, action: 'send', booth, changes });
+let sends = 0;
+const send = (script, changes, { key = 'right-key', booth = SETUP, phone = 'phone', number = ++sends } = {}) =>
+  post(script, { key, action: 'send', booth, phone, number, changes });
 
 const sold = (changed = {}) => ({ kind: 'sale', sale: { ...sale, prizes: [], ...changed } });
 const DONE = { done: true };
@@ -536,3 +537,22 @@ test('an unreadable sales row stops a stock change too', () => {
   assert.equal(stockIn(script, 'Z1-P1-01'), 20);
 });
 
+
+test('a send that arrives after a newer one does nothing, so an undone sale stays undone', () => {
+  const script = fakeScript();
+  assert.deepEqual(send(script, [{ ...sold(), kind: 'undo' }], { number: 1002 }).results, [DONE]);
+  const late = send(script, [sold()], { number: 1001 });
+  assert.equal(late.done, false);
+  assert.match(late.error, /newer request/);
+  assert.deepEqual(script.sales(), []);
+  assert.equal(send(script, [sold()], { number: 1002 }).done, false); // the same one twice
+  assert.equal(send(script, [sold()], { number: undefined }).done, false);
+  assert.equal(send(script, [sold()], { phone: 'new phone', number: 1 }).done, true);
+});
+
+test('a stock change that failed says if the cell may have the new number', () => {
+  const script = fakeScript();
+  script.failWrite('STOCK LOG');
+  assert.equal(send(script, [change()]).results[0].written, true);
+  assert.equal('written' in send(script, [change({ id: 'other', old: 77, new: 78 })]).results[0], false);
+});

@@ -28,7 +28,7 @@ function handle(request) {
   switch (request.action) {
     case 'booths': return { done: true, booths: boothTabs() };
     case 'pull': return { done: true, ...pull(request.booth) };
-    case 'send': return send(request.booth, request.changes);
+    case 'send': return send(request);
     default: return { done: false, error: 'Unknown action.' };
   }
 }
@@ -37,11 +37,17 @@ function handle(request) {
  * Makes each change, and answers for each one whether it is done. Doing the same change twice is safe:
  * the phone sends everything again when it got no answer.
  */
-function send(setupTab, changes) {
+function send({ booth: setupTab, changes, phone, number }) {
   // One request at a time, so two sends can't both think a sale is new.
   const lock = LockService.getScriptLock();
   lock.waitLock(20000);
   try {
+    // A request the phone gave up on can still arrive, even after a newer one. Doing it then could bring back an undone sale.
+    const properties = PropertiesService.getScriptProperties();
+    const newest = Number(properties.getProperty(`LAST SEND ${phone}`) ?? 0);
+    if (!(number > newest)) return { done: false, error: 'A newer request came first.' };
+    properties.setProperty(`LAST SEND ${phone}`, String(number));
+
     const { booth, promos } = readSetup(setupTab, codeClaimer());
     const readSales = () => readUsed(booth.salesTab, rowsOf(setupTab, booth.salesTab));
     readSales(); // a row it can't read stops here, before anything is written
@@ -60,7 +66,7 @@ function send(setupTab, changes) {
         return { done: true };
       } catch (err) {
         sales = openSales(booth.salesTab); // what is remembered of the tab may be wrong now
-        return { done: false, error: err.message, sheetHas: err.sheetHas };
+        return { done: false, error: err.message, sheetHas: err.sheetHas, written: err.written };
       }
     });
     return { done: true, results, used: readSales() };
@@ -382,8 +388,8 @@ function makeRoom(sheet, lastRow) {
 /** Changes one starting stock cell and notes it in the log. A change ID that is in the log is done. */
 function setStock(setupTab, booth, promoCodes, change) {
   const spreadsheet = SpreadsheetApp.getActiveSpreadsheet();
-  let log = spreadsheet.getSheetByName(LOG_TAB);
-  let logged = log && log.getLastRow() > 0 ? readTab(LOG_TAB) : [LOG_HEADERS];
+  const log = spreadsheet.getSheetByName(LOG_TAB);
+  const logged = log && log.getLastRow() > 0 ? readTab(LOG_TAB) : [LOG_HEADERS];
   const col = columnFinder(logged[0], LOG_TAB);
   LOG_HEADERS.forEach(col); // a missing header stops here, before the cell is changed
   if (logged.slice(1).some(cells => String(cells[col('CHANGE ID')]) === change.id)) return;
@@ -397,14 +403,22 @@ function setStock(setupTab, booth, promoCodes, change) {
     throw new Error(`${booth.stockTab} row ${row}: STOCK is not a typed number.`);
   }
   // If the number is already the new one, an earlier try stopped before it reached the log.
-  if (sheetHas !== change.new) {
-    if (sheetHas !== change.old) {
-      throw Object.assign(new Error(`The sheet says ${sheetHas}, not ${change.old}.`), { sheetHas });
-    }
+  if (sheetHas !== change.new && sheetHas !== change.old) {
+    throw Object.assign(new Error(`The sheet says ${sheetHas}, not ${change.old}.`), { sheetHas });
+  }
+  try {
     cell.setValue(change.new);
     SpreadsheetApp.flush(); // the log must not say done before the cell is written
+    logStock(log, logged[0], change);
+    SpreadsheetApp.flush();
+  } catch (err) {
+    throw Object.assign(new Error(err.message), { written: true }); // the cell may have the new number by now
   }
+}
 
+/** Adds a row to the log, and makes the log if there is none. */
+function logStock(log, headers, change) {
+  const spreadsheet = SpreadsheetApp.getActiveSpreadsheet();
   log = log ?? spreadsheet.insertSheet(LOG_TAB, spreadsheet.getSheets().length);
   if (log.getLastRow() === 0) log.getRange(1, 1, 1, LOG_HEADERS.length).setValues([LOG_HEADERS]);
   const entry = {
@@ -415,7 +429,7 @@ function setStock(setupTab, booth, promoCodes, change) {
     'NEW': [change.new, '0'],
     'CHANGE ID': [text(change.id), 'General'],
   };
-  const columns = logged[0].map(header => entry[header] ?? ['', 'General']);
+  const columns = headers.map(header => entry[header] ?? ['', 'General']);
   const next = log.getLastRow() + 1;
   makeRoom(log, next);
   log.getRange(next, 1, 1, columns.length)

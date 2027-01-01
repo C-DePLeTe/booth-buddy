@@ -181,9 +181,10 @@ export function fakeScript({ key = 'right-key', headers = HEADERS, tabs = fakeBo
     book.pending = null;
     if (error) throw error;
   };
+  const properties = new Map();
   const context = vm.createContext({
     SpreadsheetApp: { getActiveSpreadsheet: () => spreadsheet, flush },
-    PropertiesService: { getScriptProperties: () => ({ getProperty: () => key }) },
+    PropertiesService: { getScriptProperties: () => ({ getProperty: name => name === 'KEY' ? key : properties.get(name) ?? null, setProperty: (name, value) => properties.set(name, value) }) },
     LockService: { getScriptLock: () => ({ waitLock() { book.locked = true; }, releaseLock() { book.locked = false; } }) },
     ContentService: { MimeType: {}, createTextOutput: body => ({ setMimeType: () => body }) },
   });

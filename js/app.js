@@ -1,6 +1,6 @@
 // The screen: draws it, and reacts to taps. The math is in rules.js.
 import { cartRows, changesToSend, checkBooth, countLeft, dayTotals, dueText, editStock, findPromos, makeCatalog, rowsTotal } from './rules.js';
-import { load, loadLink, save, saveLink } from './store.js';
+import { load, loadLink, nextSend, save, saveLink } from './store.js';
 import { ask } from './sync.js';
 
 const $ = id => document.getElementById(id);
@@ -28,8 +28,8 @@ function open() {
   draw();
 }
 
-/** Saves and redraws. Returns false if the phone couldn't save. */
-function keep() {
+/** Saves and draws. Returns false if the phone couldn't save. */
+function keep(show = draw) {
   let saved = true;
   try {
     save(state);
@@ -37,7 +37,7 @@ function keep() {
     saved = false;
     say('This phone could not save that. Free up some space, and write sales down until this message is gone.');
   }
-  draw();
+  show();
   return saved;
 }
 
@@ -53,7 +53,9 @@ function now() {
 /** Unique, and readable in the sheet, such as 20260115-0905-a7f3. */
 function newId({ date, time }) {
   const random = Math.floor(Math.random() * 0x10000).toString(16).padStart(4, '0');
-  return `${date.replaceAll('-', '')}-${time.replace(':', '')}-${random}`;
+  const id = `${date.replaceAll('-', '')}-${time.replace(':', '')}-${random}`;
+  const taken = [...state.sales, ...state.edits].some(other => other.id === id);
+  return taken ? newId({ date, time }) : id;
 }
 
 // ---- dialogs
@@ -80,9 +82,12 @@ function pullBlocked() {
 }
 
 function startPull() {
-  if (pullBlocked()) return say(pullBlocked());
   const link = loadLink();
-  if (link.url && link.key) pickBooth(link);
+  const blocked = pullBlocked();
+  // The URL or key can still be changed: without the right ones, what is waiting could never be sent.
+  if (blocked) openDialog('Pull from sheet', el('p', { textContent: blocked }),
+    el('div', { className: 'row' }, button('Change URL or key', () => askLink(link)), button('Close', closeDialog, 'main grow')));
+  else if (link.url && link.key) pickBooth(link);
   else askLink(link);
 }
 
@@ -136,7 +141,7 @@ async function pickBooth(link) {
       if (thisDialog()) choose(`${err.message}\nNothing was changed on this phone.`);
     }
   };
-  choose();
+  choose(pullBlocked());
 }
 
 function useBooth(tab, data) {
@@ -303,8 +308,18 @@ function undoLast() {
 
 const stockedThings = () => [...state.data.items, ...(state.data.kuji?.prizes ?? [])];
 
-function changeStart(code, name, value, min) {
+/** The lowest starting stock that still covers what is sold or won. */
+function lowestStart(code) {
+  const { start, used, left: leftOf } = left();
+  const { kuji } = state.data;
+  // Every pull that was sold needs a prize.
+  return kuji?.prizes.some(prize => prize.code === code) ? Math.max(used[code], start[code] - leftOf[kuji.pull.code]) : used[code];
+}
+
+function changeStart(code, name, change, show) {
   const old = left().start[code];
+  const value = change(old);
+  const min = lowestStart(code);
   // Raising is always fine, even if it is still below what was sold.
   if (Number.isNaN(value)) say('Type a whole number.');
   else if (value < min && value < old) say(`${name} can't go below ${min}, because of what is already sold or won.`);
@@ -313,7 +328,7 @@ function changeStart(code, name, value, min) {
     state.edits = editStock(state.edits, { id: newId(when), code, item: name, old, new: value, ...when, tried: false });
     say('');
   }
-  keep(); // also puts the old number back in the box
+  keep(show);
 }
 
 /** The sheet's number was changed by someone else. Asks which one is right, one item at a time. */
@@ -343,33 +358,36 @@ const setSheetStock = (code, stock) => { stockedThings().find(thing => thing.cod
 const PER_REQUEST = 10; // small enough for the sheet to answer in time
 
 async function update() {
-  const changes = structuredClone(changesToSend(boothSales(), state.edits));
-  if (!changes.length) return say('Everything is already sent.');
+  if (!dueText(boothSales(), state.edits)) return say('Everything is already sent.');
   sending = true;
   say('Sending…');
-  const failed = [];
+  const failed = new Map(); // why, for each change that didn't go through
   const conflicts = [];
+  const idOf = change => change.id ?? change.sale.id;
+  // Looked up again each time, because sales are saved, undone and changed while waiting for an answer.
+  const nextChanges = () => structuredClone(changesToSend(boothSales(), state.edits)
+    .filter(change => !failed.has(idOf(change))).slice(0, PER_REQUEST));
   try {
-    for (let i = 0; i < changes.length; i += PER_REQUEST) {
-      const some = changes.slice(i, i + PER_REQUEST);
+    for (let some = nextChanges(); some.length; some = nextChanges()) {
       // Remembered before sending: from here on the sheet may have it, answer or not.
       for (const change of some) saved(change).tried = true;
       if (!keep()) return;
-      const answer = await ask(loadLink(), { action: 'send', booth: state.tab, changes: some });
+      const answer = await ask(loadLink(), { action: 'send', booth: state.tab, changes: some, ...nextSend() });
       answer.results.forEach((result, n) => {
         if (result.done) markDone(some[n]);
         else {
-          failed.push(result.error);
-          if (some[n].kind === 'stock') saved(some[n]).tried = false; // it surely isn't in the sheet
+          failed.set(idOf(some[n]), result.error);
+          if (some[n].kind === 'stock' && !result.written) saved(some[n]).tried = false; // it surely isn't in the sheet
           if (result.sheetHas !== undefined) conflicts.push({ code: some[n].code, sheetHas: result.sheetHas });
         }
       });
       state.data.used = answer.used;
       if (!keep()) return;
     }
-    say(failed.length ? `${failed.length} not sent, still saved on this phone: ${failed.join(' ')}` : 'Done. Everything is in the sheet.');
+    say(failed.size ? `${failed.size} not sent, still saved on this phone: ${[...failed.values()].join(' ')}` : 'Done. Everything is in the sheet.');
     // Once for each item, and only if its change is still waiting: a later change of the same item may have gone through.
-    askConflicts(conflicts.filter(({ code }, i) => state.edits.some(edit => edit.code === code) && conflicts.findIndex(other => other.code === code) === i));
+    // Not over an open dialog: the change keeps waiting, so the next UPDATE SHEET asks.
+    if (!$('dialog').open) askConflicts(conflicts.filter(({ code }, i) => state.edits.some(edit => edit.code === code) && conflicts.findIndex(other => other.code === code) === i));
   } catch (err) {
     say(err.message);
   } finally {
@@ -405,7 +423,7 @@ const PAYMENTS = { CASH: 'Cash', GCASH: 'GCash' };
 const MODES = ['sell', 'stock', 'history'];
 const press = (button, pressed) => { button.ariaPressed = String(pressed); };
 
-function draw() {
+function drawHeader() {
   $('booth').textContent = state?.data.booth.name ?? 'BoothBuddy';
   $('pulled').textContent = state ? `Pulled ${state.pulledAt}` : 'Press PULL FROM SHEET to start.';
   for (const id of ['money', 'actions', 'warning', 'menu', 'chips', 'cart']) $(id).hidden = !state;
@@ -417,6 +435,11 @@ function draw() {
   const due = dueText(boothSales(), state.edits);
   $('update').textContent = `UPDATE SHEET (${due || '0 sales'})`;
   $('warning').hidden = !due;
+}
+
+function draw() {
+  drawHeader();
+  if (!state) return;
   for (const mode of MODES) press($(`mode-${mode}`), mode === state.mode);
   $('chips').hidden = state.mode === 'history';
   $('cart').hidden = state.mode !== 'sell';
@@ -455,17 +478,25 @@ function drawStock(group) {
   const { left: leftOf, films, start, used } = left();
   const { kuji, fanService } = state.data;
   const note = text => el('p', { className: 'sub', textContent: text });
-  const row = ({ code, name, label }, fullName, min, verb) => el('div', { className: 'row item' },
+  // Leaving a box is often the start of a tap on something else. Drawing right away would move or replace what is being
+  // tapped, so that waits until the tap is over. And while the next box is in use the list stays, to keep the keyboard open.
+  const drawLater = () => setTimeout(() => (document.activeElement.matches('input.count') ? drawHeader : draw)(), 300);
+  const row = ({ code, name, label }, fullName, verb) => el('div', { className: 'row item' },
     el('div', { className: 'grow' }, name,
       ...(label ? [el('div', { className: 'sub', textContent: label })] : []),
       el('div', { className: 'sub', textContent: `${used[code]} ${verb} · ${Math.max(0, leftOf[code])} left` })),
-    step('−', `One less ${fullName}`, () => changeStart(code, fullName, start[code] - 1, min)),
+    step('−', `One less ${fullName}`, () => changeStart(code, fullName, old => old - 1)),
     el('input', {
       className: 'count', inputMode: 'numeric', value: start[code], ariaLabel: `Starting stock of ${fullName}`,
       onfocus() { this.select(); },
-      onchange() { changeStart(code, fullName, wholeNumber(this.value), min); },
+      onkeydown(event) { if (event.key === 'Enter') this.blur(); },
+      onchange() {
+        changeStart(code, fullName, () => wholeNumber(this.value), () => {});
+        this.value = left().start[code]; // the old number again, if the new one was refused
+      },
+      onblur: drawLater,
     }),
-    step('+', `One more ${fullName}`, () => changeStart(code, fullName, start[code] + 1, min)));
+    step('+', `One more ${fullName}`, () => changeStart(code, fullName, old => old + 1)));
 
   const kind = group?.things[0].kind;
   if (kind === 'service') {
@@ -474,11 +505,10 @@ function drawStock(group) {
   } else if (kind === 'pull') {
     const pulls = start[kuji.pull.code];
     $('list').replaceChildren(note(`${pulls} prizes in all, so ${pulls} pulls to sell.`),
-      // Every pull that was sold needs a prize.
-      ...kuji.prizes.map(prize => row(prize, prize.name, Math.max(used[prize.code], start[prize.code] - leftOf[kuji.pull.code]), 'won')));
+      ...kuji.prizes.map(prize => row(prize, prize.name, 'won')));
   } else {
     $('list').replaceChildren(...(group?.things ?? []).filter(thing => thing.kind === 'item')
-      .map(thing => row(thing, thing.full, used[thing.code], 'sold')));
+      .map(thing => row(thing, thing.full, 'sold')));
   }
 }
 
@@ -547,6 +577,7 @@ for (const mode of MODES) $(`mode-${mode}`).onclick = () => { state.mode = mode;
 $('note').oninput = () => { state.cart.note = $('note').value; keep(); };
 for (const payment in PAYMENTS) $(`pay-${payment}`).onclick = () => { state.cart.payment = payment; keep(); };
 // The page may be open twice, as a tab and from the home screen. Both must work on the same sales.
+// (Not on an iPhone: there, the home screen page has its own storage.)
 window.onstorage = open;
 navigator.serviceWorker?.register('sw.js'); // lets the page open without signal
 navigator.storage?.persist?.(); // asks the browser not to clear this page's data by itself

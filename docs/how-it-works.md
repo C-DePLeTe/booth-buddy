@@ -54,7 +54,8 @@ The script doesn't work out what is left. It sends the counts, and `rules.js` do
 3. UPDATE SHEET sends what is waiting, 10 changes at a time. Before sending, the phone notes that it tried.
 4. The script checks the key and waits its turn, so two requests can't write at the same time.
 5. If the sale's ID is already in the sales tab, nothing is written and the answer is "done". If not, all its rows are written at once.
-6. The phone clears only what is done. With no answer everything stays, and pressing again can't add a sale twice.
+6. Every send has a number. If an old one arrives after a newer one, the script refuses it, so it can't bring back a sale that was undone meanwhile.
+7. The phone clears only what is done. With no answer everything stays, and pressing again can't add a sale twice.
 
 Promos are found in the open sale by item name, and only for items at their normal price. They end up as rows too: a PROMO row with a negative price, a FREE row, or a SET row in place of the items, as the setup tab says.
 
