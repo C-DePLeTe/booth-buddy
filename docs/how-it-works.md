@@ -1,6 +1,6 @@
 # How it works
 
-The page can pull a booth from the sheet, sell from it, undo sales, and send everything back (Milestone 4).
+The page can pull a booth from the sheet, sell from it with promos, kuji prizes and changed prices, undo sales, and send everything back (Milestone 5).
 
 ## Files
 
@@ -8,7 +8,7 @@ The page can pull a booth from the sheet, sell from it, undo sales, and send eve
 | --- | --- |
 | `index.html`, `style.css` | The page and its look |
 | `js/app.js` | Draws the screen and reacts to taps |
-| `js/rules.js` | The math: what is on sale, what is left, totals, and what is waiting to be sent. No screen code |
+| `js/rules.js` | The math: what is on sale, what is left, promos, totals, and what is waiting to be sent. No screen code |
 | `js/store.js` | Saves on the phone |
 | `js/sync.js` | Sends requests to the sheet script |
 | `apps-script/Code.gs` | Runs inside the Google Sheet. Checks the key, then does the one action asked for (below) |
@@ -53,6 +53,10 @@ The script doesn't work out what is left. It sends the counts, and `rules.js` do
 4. The script checks the key and waits its turn, so two requests can't write at the same time.
 5. If the sale's ID is already in the sales tab, nothing is written and the answer is "done". If not, all its rows are written at once.
 6. The phone clears only what is done. With no answer everything stays, and pressing again can't add a sale twice.
+
+Promos are found in the open sale by item name, and only for items at their normal price. They end up as rows too: a PROMO row with a negative price, a FREE row, or a SET row in place of the items, as the setup tab says.
+
+Kuji prizes can be picked before or after saving, one for each pull. If a sent sale's prizes change, the script marks the old PRIZE rows UNDONE and adds the new ones.
 
 Undo marks the sale on the phone. If the sheet may already have it, the next UPDATE SHEET marks its rows UNDONE there; rows are never deleted. That includes a sale whose answer got lost. A sale that was never sent is simply not sent.
 

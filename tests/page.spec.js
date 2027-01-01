@@ -59,7 +59,7 @@ async function pull(page) {
 test('first pull: pick a booth, and its things are listed with price and how many are left', async ({ page }) => {
   await pull(page);
   await expect(page.locator('h1')).toHaveText('FAKE CON');
-  await expect(page.locator('#chips button')).toHaveText(['RED', 'BLUE', 'CARDS', 'LIBRARY', 'RAFFLE', 'FAN SERVICE']);
+  await expect(page.locator('#chips button')).toHaveText(['RED', 'BLUE', 'CARDS', 'LIBRARY', 'RAFFLE', 'FAN SERVICE', 'Other…']);
   await expect(page.locator('#list .item')).toHaveText([
     'RED PRINT BUNDLE₱300 · 10 left−0+',
     'BIG PRINTPRINTS · FIRST SET₱250 · 20 left−0+',
@@ -372,4 +372,123 @@ test('Undo last again undoes the sale before it, until nothing is left', async (
   await expect(msg(page)).toContainText('Undid RED STICKER');
   await press(page, 'Undo last');
   await expect(msg(page)).toHaveText('Nothing to undo.');
+});
+
+const total = page => page.locator('#total');
+const group = (page, name) => press(page, name);
+const add = async (page, name, times = 1) => { for (let i = 0; i < times; i++) await press(page, `Add one ${name}`); };
+
+async function saveAndSend(page) {
+  await press(page, 'Save sale');
+  await updateButton(page).click();
+  await expect(msg(page)).toContainText('Done');
+}
+
+test('promos apply by themselves, each written the way the sheet counts it', async ({ page }) => {
+  await pull(page);
+  await group(page, 'CARDS');
+  await add(page, 'CARD A1', 2);
+  await expect(total(page)).toHaveText('₱100');
+  await add(page, 'CARD C1');
+  await expect(page.locator('#lines')).toContainText('3 CARDS FOR 100−₱50');
+  await expect(total(page)).toHaveText('₱100');
+  await group(page, 'LIBRARY');
+  await add(page, 'LIBRARY BOOK RED');
+  await add(page, 'LIBRARY BOOK BLUE');
+  await group(page, 'FAN SERVICE');
+  await add(page, 'PHOTO ONLY', 3);
+  await expect(total(page)).toHaveText('₱950');
+  await saveAndSend(page);
+  expect(soldRows()).toEqual([
+    ['ZX-C1-01', 'CARD A1', 2, 'SALE', 50, 'CASH'],
+    ['ZX-C1-02', 'CARD C1', 1, 'SALE', 50, 'CASH'],
+    ['ZF-01', 'PHOTO ONLY', 2, 'SALE', 200, 'CASH'],
+    ['ZC-PROMO', '3 CARDS FOR 100', 1, 'PROMO', -50, 'CASH'],
+    ['ZB-A1', 'BOTH BOOKS', 1, 'SET', 450, 'CASH'],
+    ['ZF-03', 'FREE PHOTO', 1, 'FREE', 0, 'CASH'],
+  ]);
+  await expect(page.locator('#list')).toContainText('20 films left');
+  await group(page, 'LIBRARY');
+  await expect(row(page, 'BOOK RED')).toContainText('2 left');
+  await press(page, 'History');
+  await expect(page.locator('#list')).toContainText('3 CARDS FOR 100, BOTH BOOKS, BUY 2 PHOTOS GET 1');
+});
+
+test('a promo can be skipped for one sale', async ({ page }) => {
+  await pull(page);
+  await group(page, 'CARDS');
+  await add(page, 'CARD A1', 3);
+  await press(page, 'Skip promo 3 CARDS FOR 100');
+  await expect(total(page)).toHaveText('₱150');
+  await press(page, 'Use promo 3 CARDS FOR 100');
+  await expect(total(page)).toHaveText('₱100');
+  await press(page, 'Skip promo 3 CARDS FOR 100');
+  await press(page, 'Save sale');
+  await add(page, 'CARD A1', 3);
+  await expect(total(page)).toHaveText('₱100');
+});
+
+test('prices can be changed, one can be free, and Other and tips have no code', async ({ page }) => {
+  await pull(page);
+  await add(page, 'RED SMALL PRINT', 3);
+  await press(page, 'Change the price of RED SMALL PRINT');
+  await press(page, 'Make 1 of them free');
+  await expect(total(page)).toHaveText('₱300');
+  await page.getByRole('button', { name: 'Change the price of RED SMALL PRINT' }).first().click();
+  await page.getByLabel('Price each, in pesos').fill('12.5');
+  await press(page, 'Set price');
+  await expect(page.getByRole('alert')).toContainText('whole number');
+  await page.getByLabel('Price each, in pesos').fill('120');
+  await press(page, 'Set price');
+
+  await press(page, 'Other…');
+  await page.getByLabel('Price, in pesos').fill('30');
+  await press(page, 'Add item');
+  await expect(page.getByRole('alert')).toHaveText('Type what it is.');
+  await page.getByLabel('What is it?').fill('OLD PRINT');
+  await press(page, 'Add item');
+  await press(page, 'Other…');
+  await page.getByLabel('Price, in pesos').fill('20');
+  await press(page, 'Add as tip');
+  await expect(total(page)).toHaveText('₱290');
+  await expect(row(page, 'SMALL PRINT')).toContainText('7 left');
+  await saveAndSend(page);
+  expect(soldRows()).toEqual([
+    ['Z1-P1-02', 'RED SMALL PRINT', 2, 'SALE', 120, 'CASH'],
+    ['Z1-P1-02', 'RED SMALL PRINT', 1, 'FREE', 0, 'CASH'],
+    ['', 'OLD PRINT', 1, 'OTHER', 30, 'CASH'],
+    ['', 'TIP', 1, 'OTHER', 20, 'CASH'],
+  ]);
+});
+
+test('kuji prizes: no more than the pulls or the stock, now or later from History', async ({ page }) => {
+  await pull(page);
+  await group(page, 'RAFFLE');
+  await add(page, 'RAFFLE PULL', 2);
+  await press(page, 'Pick');
+  const plus = name => page.getByRole('button', { name: `Add ${name}`, exact: true });
+  await plus('A: BIG PRIZE').click();
+  await expect(plus('A: BIG PRIZE')).toBeDisabled(); // there was only one
+  await plus('B: SMALL PRIZE').click();
+  await expect(plus('B: SMALL PRIZE')).toBeDisabled(); // both pulls have a prize
+  await press(page, 'Done');
+  await press(page, 'Remove one RAFFLE PULL');
+  await expect(page.locator('#lines')).toContainText('Prizes: 1 of 1 picked');
+  await saveAndSend(page);
+  expect(soldRows()).toEqual([['ZK-PULL', 'RAFFLE PULL', 1, 'SALE', 100, 'CASH'], ['ZK-A1', 'A: BIG PRIZE', 1, 'PRIZE', 0, 'CASH']]);
+
+  await press(page, 'History');
+  await press(page, 'Prizes of RAFFLE PULL');
+  await press(page, 'Remove A: BIG PRIZE');
+  await plus('B: SMALL PRIZE').click();
+  await press(page, 'Done');
+  await expect(page.locator('#list')).toContainText('Won: B: SMALL PRIZE');
+  await expect(updateButton(page)).toHaveText('UPDATE SHEET (1 prize edit)');
+  await updateButton(page).click();
+  await expect(msg(page)).toContainText('Done');
+  await expect(updateButton(page)).toHaveText('UPDATE SHEET (0 sales)');
+  expect(undone()).toEqual([['RAFFLE PULL', ''], ['A: BIG PRIZE', 'UNDONE'], ['B: SMALL PRIZE', '']]);
+  await press(page, 'Prizes of RAFFLE PULL');
+  await expect(page.locator('dialog .item').first()).toContainText('1 left');
+  await expect(page.locator('dialog .item').last()).toContainText('3 left');
 });

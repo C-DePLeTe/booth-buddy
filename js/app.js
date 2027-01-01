@@ -1,5 +1,5 @@
 // The screen: draws it, and reacts to taps. The math is in rules.js.
-import { cartRows, changesToSend, checkBooth, countLeft, dayTotals, dueText, makeCatalog, rowsTotal } from './rules.js';
+import { cartRows, changesToSend, checkBooth, countLeft, dayTotals, dueText, findPromos, makeCatalog, rowsTotal } from './rules.js';
 import { load, loadLink, save, saveLink } from './store.js';
 import { ask } from './sync.js';
 
@@ -41,7 +41,7 @@ function keep() {
 }
 
 const boothSales = () => state.sales.filter(sale => sale.tab === state.tab);
-const left = () => countLeft(state.data, { sales: boothSales(), cartRows: cartRows(state.data, state.cart) });
+const left = () => countLeft(state.data, { sales: boothSales(), cartRows: [...cartRows(state.data, state.cart), ...state.cart.prizes] });
 
 /** Date and time in Manila, such as 2026-01-15 and 09:05. */
 function now() {
@@ -153,15 +153,111 @@ function add(thing) {
   keep();
 }
 
+/** How many kuji prizes go with these rows: one for every pull. */
+const pullsIn = rows => rows.filter(row => row.code === state.data.kuji?.pull.code).reduce((total, row) => total + row.qty, 0);
+const countOf = rows => rows.reduce((total, row) => total + row.qty, 0);
+
 function remove(thing) {
   const lines = state.cart.lines.filter(line => line.code === thing.code);
   const line = lines.find(line => line.price === null) ?? lines[0];
   if (!line) return;
   line.qty--;
   state.cart.lines = state.cart.lines.filter(line => line.qty > 0);
+  while (countOf(state.cart.prizes) > pullsIn(state.cart.lines)) changePrize(state.cart, state.cart.prizes.at(-1), -1);
   say('');
   keep();
 }
+
+/** A whole number of pesos, or NaN. */
+const pesos = text => /^\d+$/.test(text.trim()) ? Number(text) : NaN;
+const moneyField = (id, label, value) => {
+  const [name, input] = field(id, label, value);
+  input.inputMode = 'numeric';
+  return [name, input];
+};
+
+function priceDialog(line) {
+  const normal = catalog.byCode[line.code]?.price;
+  const error = errorLine();
+  // Lines of the same thing at the same price become one line.
+  const done = () => {
+    const merged = [];
+    for (const one of state.cart.lines) {
+      const same = one.code && merged.find(other => other.code === one.code && other.price === one.price);
+      if (same) same.qty += one.qty;
+      else merged.push(one);
+    }
+    state.cart.lines = merged;
+    closeDialog();
+    keep();
+  };
+  const set = price => {
+    if (Number.isNaN(price)) { error.textContent = 'Type a whole number, or tap Free.'; return; }
+    line.price = price === normal ? null : price;
+    done();
+  };
+  const freeOne = () => {
+    line.qty--;
+    state.cart.lines.push({ ...line, qty: 1, price: 0 });
+    done();
+  };
+  openDialog(line.name, ...moneyField('price', 'Price each, in pesos', line.price ?? normal), error,
+    el('div', { className: 'row' }, button('Free', () => set(0)), button('Set price', () => set(pesos($('price').value)), 'main grow')),
+    ...(line.qty > 1 ? [
+      el('p', { className: 'sub', textContent: `This changes all ${line.qty}. To change only one, use the button below.` }),
+      button('Make 1 of them free', freeOne),
+    ] : []),
+    el('div', { className: 'row' }, button('Cancel', closeDialog)));
+}
+
+function otherDialog() {
+  const error = errorLine();
+  const addOther = name => {
+    const price = pesos($('other-price').value);
+    if (!name) { error.textContent = 'Type what it is.'; return; }
+    if (Number.isNaN(price)) { error.textContent = 'Type the price as a whole number.'; return; }
+    state.cart.lines.push({ code: '', name, qty: 1, price });
+    closeDialog();
+    say('');
+    keep();
+  };
+  openDialog('Something not on the list',
+    el('p', { className: 'sub', textContent: "Old prints, carry-over items or a tip. Stock isn't changed." }),
+    ...field('other-name', 'What is it?', ''), ...moneyField('other-price', 'Price, in pesos', ''), error,
+    el('div', { className: 'row' }, button('Add as tip', () => addOther('TIP')), button('Add item', () => addOther($('other-name').value.trim()), 'main grow')),
+    el('div', { className: 'row' }, button('Cancel', closeDialog)));
+}
+
+/** Changes the prizes of the open sale or of a saved one. */
+function changePrize(sale, { code, name, item = name }, by) {
+  const qty = (sale.prizes.find(row => row.code === code)?.qty ?? 0) + by;
+  const others = sale.prizes.filter(row => row.code !== code);
+  sale.prizes = qty > 0 ? [...others, { code, item, qty, type: 'PRIZE', price: 0 }] : others;
+}
+
+function prizeDialog(find) {
+  const sale = find(); // looked up again each time, because another window may have changed it
+  const need = pullsIn(sale.rows ?? sale.lines);
+  const picked = countOf(sale.prizes);
+  const leftOf = left().left;
+  const change = (prize, by) => {
+    changePrize(find(), prize, by);
+    keep();
+    prizeDialog(find);
+  };
+  openDialog(`Prizes: ${picked} of ${need} picked`, ...state.data.kuji.prizes.map(prize => {
+    const qty = sale.prizes.find(row => row.code === prize.code)?.qty ?? 0;
+    const minus = step('−', `Remove ${prize.name}`, () => change(prize, -1));
+    const plus = step('+', `Add ${prize.name}`, () => change(prize, 1));
+    minus.disabled = !qty;
+    plus.disabled = picked >= need || leftOf[prize.code] < 1;
+    return el('div', { className: 'row item' },
+      el('div', { className: 'grow' }, prize.name, el('div', { className: 'sub', textContent: `${Math.max(0, leftOf[prize.code])} left` })),
+      minus, el('span', { className: 'qty', textContent: qty }), plus);
+  }), el('div', { className: 'row' }, button('Done', closeDialog, 'main grow')));
+}
+
+const promoText = ({ name, times }) => name + (times > 1 ? ` ×${times}` : '');
 
 function saveSale() {
   const { cart } = state;
@@ -171,7 +267,8 @@ function saveSale() {
   const sale = {
     id: `${date.replaceAll('-', '')}-${time.replace(':', '')}-${random}`,
     tab: state.tab, date, time, payment: cart.payment, note: cart.note.trim(),
-    rows: cartRows(state.data, cart), prizes: cart.prizes, promos: [],
+    rows: cartRows(state.data, cart), prizes: cart.prizes,
+    promos: findPromos(state.data, cart).filter(promo => !promo.off).map(promoText),
     tried: false, sent: false, sentPrizes: [], undone: false, undoSent: false,
   };
   state.sales.push(sale);
@@ -270,7 +367,7 @@ function draw() {
     const chip = button(name, () => { state.group = name; keep(); });
     press(chip, name === state.group);
     return chip;
-  }));
+  }), button('Other…', otherDialog));
 
   const { left: leftOf, films } = left();
   const group = catalog.groups.find(({ name }) => name === state.group);
@@ -280,10 +377,11 @@ function draw() {
     ...(group?.things ?? []).map(thing => drawThing(thing, leftOf[thing.code])));
 }
 
+const step = (text, label, onclick) => el('button', { className: 'step', textContent: text, ariaLabel: label, onclick });
+
 function drawThing(thing, left) {
   const inCart = state.cart.lines.filter(line => line.code === thing.code).reduce((total, line) => total + line.qty, 0);
   const none = inCart ? 'none left after this' : 'sold out';
-  const step = (text, label, onclick) => el('button', { className: 'step', textContent: text, ariaLabel: label, onclick });
   return el('div', { className: 'row item' }, el('div', { className: 'grow' }, thing.name,
     ...(thing.label ? [el('div', { className: 'sub', textContent: thing.label })] : []),
     el('div', { className: left < 1 ? 'sub out' : 'sub', textContent: `${peso(thing.price)} · ${left < 1 ? none : `${left} left`}` })),
@@ -303,11 +401,17 @@ function drawHistory() {
     const title = titleOf(sale);
     const status = sale.undone ? 'undone' : sale.sent ? 'on the sheet' : 'not sent yet';
     const when = new Date(`${sale.date}T${sale.time}`).toLocaleString('en', { hour: 'numeric', minute: '2-digit', ...(sale.date === today ? {} : { month: 'short', day: 'numeric' }) });
+    const need = pullsIn(sale.rows);
+    const won = sale.prizes.map(row => row.item + (row.qty > 1 ? ` ×${row.qty}` : '')).join(', ');
+    const toPick = need - countOf(sale.prizes);
     const facts = [when, `${peso(rowsTotal(sale.rows))} ${PAYMENTS[sale.payment]}`, status].join(' · ');
     return el('div', { className: 'row item' }, el('div', { className: 'grow' },
       el('div', { className: sale.undone ? 'undone' : '', textContent: title }),
       el('div', { className: 'sub', textContent: facts }),
+      ...(sale.promos.length ? [el('div', { className: 'sub', textContent: sale.promos.join(', ') })] : []),
+      ...(need ? [el('div', { className: 'sub', textContent: [won && `Won: ${won}`, toPick && `${toPick} prize${toPick === 1 ? '' : 's'} to pick`].filter(Boolean).join(' · ') })] : []),
       ...(sale.note ? [el('div', { className: 'sub', textContent: `Note: ${sale.note}` })] : [])),
+    ...(need && !sale.undone ? [Object.assign(button('Prizes', () => prizeDialog(() => savedSale(sale))), { ariaLabel: `Prizes of ${title}` })] : []),
     ...(sale.undone ? [] : [Object.assign(button('Undo', () => undo(sale)), { ariaLabel: `Undo ${title}` })]));
   }));
   if (!sales.length) $('list').replaceChildren(el('p', { className: 'sub', textContent: 'No sales yet.' }));
@@ -316,14 +420,25 @@ function drawHistory() {
 function drawCart() {
   const { cart } = state;
   const rows = cartRows(state.data, cart);
+  const need = pullsIn(cart.lines);
+  const promos = findPromos(state.data, cart);
+  const removeOther = line => { cart.lines = cart.lines.filter(other => other !== line); keep(); };
   $('lines').replaceChildren(...cart.lines.map(line => {
-    const { label, price } = catalog.byCode[line.code];
+    const { label, price } = catalog.byCode[line.code] ?? {}; // nothing for Other and tips
+    const total = line.qty * (line.price ?? price);
     return el('div', { className: 'row line' },
       el('span', { className: 'grow' }, line.name + (line.qty > 1 ? ` ×${line.qty}` : ''),
         ...(label ? [el('span', { className: 'sub', textContent: ` ${label}` })] : [])),
-      el('span', { textContent: peso(line.qty * (line.price ?? price)) }));
-  }));
-  const count = cart.lines.reduce((total, line) => total + line.qty, 0);
+      ...(line.code ? [] : [button('Remove', () => removeOther(line))]),
+      Object.assign(button(total ? peso(total) : 'Free', () => priceDialog(line)), { ariaLabel: `Change the price of ${line.name}` }));
+  }), ...promos.map(promo => el('div', { className: 'row line' },
+    el('span', { className: promo.off ? 'grow undone' : 'grow', textContent: promoText(promo) }),
+    el('span', { textContent: promo.off ? '' : peso(-promo.discount) }),
+    Object.assign(button(promo.off ? 'Use' : 'Skip', () => { cart.off[promo.code] = !promo.off; keep(); }), { ariaLabel: `${promo.off ? 'Use' : 'Skip'} promo ${promo.name}` }))),
+  ...(need ? [el('div', { className: 'row line' },
+    el('span', { className: 'grow', textContent: `Prizes: ${countOf(cart.prizes)} of ${need} picked` }),
+    button('Pick', () => prizeDialog(() => state.cart)))] : []));
+  const count = countOf(cart.lines);
   $('count').textContent = count ? `${count} item${count === 1 ? '' : 's'}` : 'Nothing added yet';
   $('total').textContent = peso(rowsTotal(rows));
   if ($('note').value !== cart.note) $('note').value = cart.note;

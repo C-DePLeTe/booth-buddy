@@ -28,6 +28,7 @@ header #undo{background:transparent;color:#fff}
 footer{position:sticky;bottom:0;background:var(--soft);border-top:1px solid var(--line);padding:10px 0;margin-top:14px}
 #lines{max-height:32vh;overflow-y:auto}
 .line{padding:4px 0}
+.line button{padding:4px 10px}
 #cart>.row{margin-top:8px}
 #total{font-size:26px;font-weight:700}
 #save{width:100%;margin-top:8px;background:var(--ink);color:var(--bg);border-color:var(--ink);font-weight:600;min-height:50px}
