@@ -4,19 +4,36 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>BoothBuddy</title>
+<meta name="theme-color" content="#1746d1">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
-<header><h1>BoothBuddy: send test</h1></header>
-<main>
-  <label for="url">Script URL</label>
-  <input id="url" autocomplete="off" autocapitalize="off" spellcheck="false">
-  <label for="key">Key</label>
-  <input id="key" autocomplete="off" autocapitalize="off" spellcheck="false">
-  <button id="send">SEND FAKE SALE</button>
-  <p id="msg" aria-live="polite"></p>
-  <p id="sale"></p>
+<header><div class="wrap">
+  <div class="row"><h1 class="grow" id="booth"></h1><button id="pull">PULL FROM SHEET</button></div>
+  <p id="pulled"></p>
+  <p id="money"></p>
+  <div class="row" id="actions"><button id="undo">Undo last</button><button class="grow" id="update"></button></div>
+  <p id="warning">Unsent sales are only on this phone. Clearing the browser's data deletes them.</p>
+</div></header>
+<main class="wrap">
+  <nav class="row" id="menu" aria-label="Menu"><button class="grow" id="mode-sell">Sell</button><button class="grow" id="mode-stock">Starting stock</button><button class="grow" id="mode-history">History</button></nav>
+  <div class="row chips" id="chips"></div>
+  <div id="list"></div>
 </main>
+<footer><div class="wrap">
+  <div id="cart">
+    <div id="lines"></div>
+    <input id="note" placeholder="Buyer or note (optional)" aria-label="Buyer or note" autocomplete="off">
+    <div class="row"><span class="grow sub" id="count"></span><span id="total"></span></div>
+    <div class="row"><button class="grow" id="pay-CASH">Cash</button><button class="grow" id="pay-GCASH">GCash</button></div>
+    <button id="save">Save sale</button>
+  </div>
+  <p id="msg" aria-live="polite"></p>
+</div></footer>
+<dialog id="dialog" aria-labelledby="dialog-title"></dialog>
 <script type="module" src="js/app.js"></script>
 </body>
 </html>
