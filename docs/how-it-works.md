@@ -41,7 +41,7 @@ The script doesn't work out what is left. It sends the counts, and `rules.js` do
 
 ## One pull, from the tap to the list
 
-1. The first time, the page asks for the script URL and the key. It remembers them once they work.
+1. The first time, the page asks for the script URL and the key. It remembers them once they work. If you change the URL while something is waiting to be sent, it warns first, because that would go into the new sheet.
 2. The page asks for the booths, and you pick one.
 3. The page asks for everything about that booth, and `checkBooth` looks for mistakes, such as a bundle without items.
 4. Any problem is shown, and the phone keeps what it had.

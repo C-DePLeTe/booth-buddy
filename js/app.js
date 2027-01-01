@@ -98,8 +98,16 @@ function askLink(link) {
     el('div', { className: 'row' }, button('Cancel', closeDialog), button('Show booths', () => {
       const typed = { url: $('url').value.trim(), key: $('key').value.trim() };
       if (!typed.url || !typed.key) error.textContent = 'Paste the script URL and the key first.';
+      else if (typed.url !== loadLink().url && state && dueText(boothSales(), state.edits)) warnNewUrl(typed);
       else pickBooth(typed);
     }, 'main grow')));
+}
+
+/** What is waiting goes to whichever sheet the URL belongs to. Can't be refused: a new deployment of the same sheet has a new URL too. */
+function warnNewUrl(link) {
+  openDialog('Is this the same sheet?',
+    el('p', { textContent: `Still waiting to be sent: ${dueText(boothSales(), state.edits)}. With the new URL, this goes into the sheet of that URL. If that is another sheet, go back, cancel, and press UPDATE SHEET first.` }),
+    el('div', { className: 'row' }, button('Use the new URL', () => pickBooth(link)), button('Back', () => askLink(link), 'main grow')));
 }
 
 async function pickBooth(link) {
