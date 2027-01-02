@@ -75,12 +75,16 @@ export function checkBooth(data) {
       problems.push(`Promo ${promo.name}: HOW MANY is ${promo.count}, but ${items} items match.`);
     }
     if (promo.writtenAs === 'FREE') {
-      if (!data.fanService?.services.some(service => service.code === promo.code)) {
+      const free = data.fanService?.services.find(service => service.code === promo.code);
+      if (!free) {
         problems.push(`Promo ${promo.name}: ${promo.code} is not on the fan service tab.`);
+        continue;
       }
-      // One of the group is given away, so the price has to be that of all the others.
-      if (found.some(thing => promo.price !== (promo.count - 1) * thing.price)) {
-        problems.push(`Promo ${promo.name}: PRICE FOR ALL is not the price of ${promo.count - 1}.`);
+      if (promo.count < 2) problems.push(`Promo ${promo.name}: HOW MANY has to be 2 or more.`); // or everything is free
+      // Any of them can be the free one, and that is written and counted as this one service.
+      const other = found.find(thing => thing.filmsEach !== free.filmsEach);
+      if (other) {
+        problems.push(`Promo ${promo.name}: ${other.name} doesn't use as many films as ${free.name}.`);
       }
     }
   }
@@ -195,7 +199,13 @@ function usePromos(data, byCode, cart) {
     // A SET row stands for one of each, so its units have to differ too.
     const different = promo.mix === 'ONE OF EACH' || promo.writtenAs === 'SET';
     const groups = (different ? differentGroups(free, promo.count) : groupsOf(free, promo.count))
-      .map(units => ({ units, discount: units.reduce((total, unit) => total + unit.price, 0) - promo.price }))
+      .map(group => {
+        const units = group.sort((a, b) => b.price - a.price);
+        // FREE gives the cheapest away, so it has no use for PRICE FOR ALL.
+        const discount = promo.writtenAs === 'FREE' ? units.at(-1).price
+          : units.reduce((total, unit) => total + unit.price, 0) - promo.price;
+        return { units, discount };
+      })
       .filter(group => group.discount > 0);
     const off = Boolean(cart.off[promo.code]);
     if (!off) groups.forEach(group => group.units.forEach(unit => taken.add(unit)));

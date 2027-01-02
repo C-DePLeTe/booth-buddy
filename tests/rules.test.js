@@ -101,7 +101,9 @@ test('names what is wrong with a bundle or a promo', () => {
   one(data => { promo(data, 'ZC-PROMO').startsWith = ['KARD']; }, /3 CARDS FOR 100.*KARD/);
   one(data => { promo(data, 'ZB-A1').count = 3; }, /BOTH BOOKS: HOW MANY is 3, but 2/);
   one(data => { data.fanService.services.pop(); }, /ZF-03 is not on the fan service tab/);
-  one(data => { promo(data, 'ZF-03').price = 450; }, /PRICE FOR ALL is not the price of 2/);
+  one(data => { promo(data, 'ZF-03').startsWith = ['PHOTO ONLY', 'FIVE PHOTOS']; }, /FIVE PHOTOS doesn't use as many films as FREE PHOTO/);
+  one(data => { promo(data, 'ZF-03').startsWith = ['PHOTO ONLY', 'STICKER']; }, /STICKER doesn't use as many films/); // given away, it would stay in stock
+  one(data => { promo(data, 'ZF-03').count = 1; }, /BUY 2 PHOTOS GET 1: HOW MANY has to be 2 or more/);
 });
 
 // ---- what is left
@@ -327,6 +329,37 @@ test('written as FREE: one of the group becomes the free service, which still us
   ]);
   assert.equal(rowsTotal(rows), 1000);
   assert.equal(countLeft(booth(), { cartRows: rows }).films, 23 - 7);
+});
+
+/** The promo's fan services at different prices: 200, 300 and 450. */
+function mixedPhotos() {
+  const data = booth();
+  data.fanService.services.push(
+    { code: 'ZF-04', name: 'WAVE PHOTO', price: 300, filmsEach: 1 }, { code: 'ZF-05', name: 'HUG PHOTO', price: 450, filmsEach: 1 });
+  Object.assign(data.promos.find(promo => promo.code === 'ZF-03'), { startsWith: ['PHOTO ONLY', 'WAVE PHOTO', 'HUG PHOTO'], price: 0 });
+  return data;
+}
+
+test('written as FREE with mixed prices: the cheapest of each group is free, whatever PRICE FOR ALL says', () => {
+  const data = mixedPhotos();
+  assert.deepEqual(checkBooth(data), []);
+  const lines = cart(line('ZF-01'), line('ZF-05'), line('ZF-04'));
+  assert.equal(findPromos(data, lines)[0].discount, 200);
+  const rows = cartRows(data, lines);
+  assert.deepEqual(types(rows), [['ZF-05', 1, 'SALE', 450], ['ZF-04', 1, 'SALE', 300], ['ZF-03', 1, 'FREE', 0]]);
+  assert.equal(rowsTotal(rows), 750);
+  assert.equal(countLeft(data, { cartRows: rows }).films, 23 - 3);
+  // Two groups, 450 450 300 and 300 200 200: one of each group's cheapest.
+  assert.equal(rowsTotal(cartRows(data, cart(line('ZF-05', 2), line('ZF-04', 2), line('ZF-01', 2)))), 1900 - 300 - 200);
+  // One that isn't named in the promo doesn't count.
+  assert.deepEqual(promosOf(data, line('ZF-05'), line('ZF-04'), line('ZF-02')), []);
+});
+
+test('written as FREE with ONE OF EACH: still the cheapest, not the one there is least of', () => {
+  const data = mixedPhotos();
+  data.promos.find(promo => promo.code === 'ZF-03').mix = 'ONE OF EACH';
+  const rows = cartRows(data, cart(line('ZF-01', 2), line('ZF-04'), line('ZF-05')));
+  assert.deepEqual(types(rows), [['ZF-01', 1, 'SALE', 200], ['ZF-04', 1, 'SALE', 300], ['ZF-05', 1, 'SALE', 450], ['ZF-03', 1, 'FREE', 0]]);
 });
 
 test('a promo on pulls counts them all as pulls sold', () => {
