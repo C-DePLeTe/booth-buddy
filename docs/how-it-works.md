@@ -57,7 +57,7 @@ The script doesn't work out what is left. It sends the counts, and `rules.js` do
 6. Every send has a number. If an old one arrives after a newer one, the script refuses it, so it can't bring back a sale that was undone meanwhile.
 7. The phone clears only what is done. With no answer everything stays, and pressing again can't add a sale twice.
 
-Promos are found in the open sale by item name, and only for items at their normal price. They end up as rows too: a PROMO row with a negative price, a FREE row, or a SET row in place of the items, as the setup tab says.
+Promos are found in the open sale by item name, and only for items at their normal price. They end up as rows too: a PROMO row with a negative price, a FREE row in place of the cheapest one, or a SET row in place of the items, as the setup tab says. For FREE, every matching fan service has to use as many films as the free one, or the films would be counted wrong.
 
 Kuji prizes can be picked before or after saving, one for each pull. If a sent sale's prizes change, the script marks the old PRIZE rows UNDONE and adds the new ones. If the answer got lost, the prizes stay waiting until the sheet confirms them, even if they were put back meanwhile.
 
